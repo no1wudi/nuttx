@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/arm/src/ra4/ra_serial.c
+ * arch/arm/src/common/renesas/ra/ra_sci_serial.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -53,7 +53,6 @@
 #include "hardware/ra_mstp.h"
 #include "hardware/ra_system.h"
 #include "hardware/ra_mstp.h"
-#include "ra_lowputc.h"
 #include "ra_icu.h"
 #include "ra_gpio.h"
 
@@ -405,7 +404,8 @@ static void up_disableallints(struct up_dev_s *priv, uint32_t *ie)
 
 static void up_sci_config(struct up_dev_s *priv)
 {
-  uint8_t   div_baud[4] = {
+  uint8_t   div_baud[4] =
+  {
     12, 16, 32, 64
   };
 
@@ -498,29 +498,29 @@ static void up_sci_config(struct up_dev_s *priv)
   up_serialout(priv, R_SCI_SMR_OFFSET, regval);
   switch (best_i)
     {
-    case 0:
-    {
-      regval = R_SCI_SEMR_ABCSE;
-    }
-    break;
+      case 0:
+        {
+          regval = R_SCI_SEMR_ABCSE;
+        }
+        break;
 
-    case 1:
-    {
-      regval = R_SCI_SEMR_BGDM | R_SCI_SEMR_ABCS;
-    }
-    break;
+      case 1:
+        {
+          regval = R_SCI_SEMR_BGDM | R_SCI_SEMR_ABCS;
+        }
+        break;
 
-    case 2:
-    {
-      regval = R_SCI_SEMR_BGDM;
-    }
-    break;
+      case 2:
+        {
+          regval = R_SCI_SEMR_BGDM;
+        }
+        break;
 
-    case 3:
-    {
-      regval = 0;
-    }
-    break;
+      case 3:
+        {
+          regval = 0;
+        }
+        break;
     }
 
   up_serialout(priv, R_SCI_SEMR_OFFSET, regval);
@@ -849,7 +849,7 @@ static void up_txint(struct uart_dev_s *dev, bool enable)
        * interrupts disabled (note this may recurse).
        */
 
-       uart_xmitchars(dev);
+      uart_xmitchars(dev);
 
 #endif
     }
