@@ -1,0 +1,55 @@
+############################################################################
+# drivers/wireless/rw007/Kconfig
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.  The
+# ASF licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the
+# License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+############################################################################
+
+config RW007
+	bool "Realtek RW007 SPI WiFi module"
+	default n
+	select SPI
+	select SCHED_HPWORK
+	---help---
+		Realtek RW007 SPI WiFi module driver (RTL8710BN-based, SPI
+		slave).  The chip-agnostic core lives here; the board selects a
+		bus backend (e.g. RW007_RA_BUS on Renesas RA).  The module's
+		802.11 state machine runs internally; the host drives it with
+		commands over the SPI protocol.
+
+if RW007
+
+config RW007_RA_BUS
+	bool "RA (SCI3 SPI + EIC INT) bus glue for RW007"
+	default n
+	depends on ARCH_CHIP_RA6M3
+	select SCI3_SPIDRIVER
+	---help---
+		Bus backend over the RA6M3 SCI3 clock-sync SPI master and the
+		EIC/ICU external interrupt.  Selected by the RA6M3 chip entry
+		when RW007 is enabled; board defconfigs only set CONFIG_RW007=y.
+
+config RW007_DEBUG
+	bool "RW007 frame/event counters"
+	default n
+	---help---
+		Keep exchange/INT event counters (the analog of RT-Thread's
+		WLAN_DEV_MONITOR packet struct, spi_wifi_rw007.c:41-49, :643-651)
+		and print them at the end of the boot path.
+
+endif # RW007

@@ -33,4 +33,8 @@ if(CONFIG_SCI3_SPIDRIVER)
   list(APPEND SRCS ra_sci_spi.c)
 endif()
 
+if(CONFIG_RW007_RA_BUS)
+  list(APPEND SRCS ra_rw007_bus.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})

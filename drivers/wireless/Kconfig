@@ -156,6 +156,8 @@ menuconfig DRIVERS_LPWAN
 
 source "drivers/wireless/lpwan/Kconfig"
 
+source "drivers/wireless/rw007/Kconfig"
+
 config WL_NRF24L01
 	bool "nRF24l01+ transceiver support"
 	default n

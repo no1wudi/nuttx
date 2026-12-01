@@ -46,6 +46,12 @@ ifeq ($(CONFIG_DRIVERS_LPWAN),y)
 include wireless/lpwan/Make.defs
 endif
 
+# Include RW007 support
+
+ifeq ($(CONFIG_RW007),y)
+include wireless/rw007/Make.defs
+endif
+
 # Include wireless drivers
 
 ifeq ($(CONFIG_WL_CC1101),y)

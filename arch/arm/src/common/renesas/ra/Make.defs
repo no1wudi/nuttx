@@ -41,3 +41,9 @@ CHIP_CSRCS += ra_gpio.c
 ifeq ($(CONFIG_SCI3_SPIDRIVER),y)
 CHIP_CSRCS += ra_sci_spi.c
 endif
+
+# RW007 SPI WiFi bus glue (SCI3 master + EIC IRQ13; ra6m3 only)
+
+ifeq ($(CONFIG_RW007_RA_BUS),y)
+CHIP_CSRCS += ra_rw007_bus.c
+endif

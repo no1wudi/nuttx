@@ -36,6 +36,7 @@ config ARCH_CHIP_R7FA6M3AH3CFC
 	select RA_HAVE_SCI9_UART
 	select RA_HAVE_SCI3_SPI
 	select RA6M3_FAMILY
+	select RW007_RA_BUS if RW007
 
 endchoice # RA6M3 Chip Selection
 
