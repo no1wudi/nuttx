@@ -52,6 +52,15 @@
 #define R_P109_PFS                      (R_PFS(1, 9))   /* 0x40040864 */
 #define R_P110_PFS                      (R_PFS(1, 10))  /* 0x40040868 */
 
+/* SCI3 SPI pins: SCK3 = P311, MISO3 (RXD3) = P309, MOSI3 (TXD3) = P310.
+ * PFS base 0x40040800, port stride 0x40, pin stride 4 (ra6m3_memorymap.h);
+ * PFS base cross-check: zephyr R7FA6M3AH.h:13276 "(@ 0x40040800) R_PFS".
+ */
+
+#define R_P309_PFS                      (R_PFS(3, 9))   /* 0x400408e4 */
+#define R_P310_PFS                      (R_PFS(3, 10))  /* 0x400408e8 */
+#define R_P311_PFS                      (R_PFS(3, 11))  /* 0x400408ec */
+
 /* Register Bitfield Definitions ********************************************/
 
 /* PFS - Pmn Pin Function Control Register */
@@ -79,6 +88,7 @@
 /* Peripheral Function Select values */
 
 #define PFS_PSEL_SCI9               (0x05 << R_PFS_PSEL_SHIFT)
+#define PFS_PSEL_SCI3               (0x05 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:88 RA_PSEL_SCI_3 */
 
 /****************************************************************************
  * Public Types

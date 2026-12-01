@@ -34,6 +34,7 @@ choice
 config ARCH_CHIP_R7FA6M3AH3CFC
 	bool "R7FA6M3AH3CFC"
 	select RA_HAVE_SCI9_UART
+	select RA_HAVE_SCI3_SPI
 	select RA6M3_FAMILY
 
 endchoice # RA6M3 Chip Selection
@@ -50,5 +51,15 @@ config RA_SCI9_UART
 	default n
 	depends on RA_HAVE_SCI9_UART
 	select SCI9_SERIALDRIVER
+
+config SCI3_SPIDRIVER
+	bool
+	default n
+
+config RA_SCI3_SPI
+	bool "SCI3 SPI master"
+	default n
+	depends on RA_HAVE_SCI3_SPI
+	select SCI3_SPIDRIVER
 
 endmenu # RA6M3 Peripheral Support

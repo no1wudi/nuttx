@@ -122,7 +122,9 @@
 #  define R_SCI1_CDR              (R_SCI1_BASE + R_SCI_CDR_OFFSET)
 #  define R_SCI1_SPTR             (R_SCI1_BASE + R_SCI_SPTR_OFFSET)
 
-/* SCI2  Registers (No FIFO) */
+/* SCI2  Registers (FIFO; BSP_FEATURE_SCI_UART_FIFO_CHANNELS_MASK
+ * 0x03ff = channels 0-9, zephyr hal bsp/mcu/ra6m3/bsp_feature.h:514
+ */
 
 #  define R_SCI2_SMR              (R_SCI2_BASE + R_SCI_SMR_OFFSET)
 #  define R_SCI2_BRR              (R_SCI2_BASE + R_SCI_BRR_OFFSET)
@@ -145,7 +147,38 @@
 #  define R_SCI2_CDR              (R_SCI2_BASE + R_SCI_CDR_OFFSET)
 #  define R_SCI2_SPTR             (R_SCI2_BASE + R_SCI_SPTR_OFFSET)
 
-/* SCI9  Registers (No FIFO) */
+/* SCI3  Registers (FIFO; RA6M3 channel 3, base 0x40070060)
+ * zephyr bsp/mcu/ra6m3/bsp_feature.h:514 UART FIFO channels mask 0x03ff
+ */
+
+#  define R_SCI3_SMR              (R_SCI3_BASE + R_SCI_SMR_OFFSET)
+#  define R_SCI3_BRR              (R_SCI3_BASE + R_SCI_BRR_OFFSET)
+#  define R_SCI3_SCR              (R_SCI3_BASE + R_SCI_SCR_OFFSET)
+#  define R_SCI3_TDR              (R_SCI3_BASE + R_SCI_TDR_OFFSET)
+#  define R_SCI3_SSR              (R_SCI3_BASE + R_SCI_SSR_OFFSET)
+#  define R_SCI3_RDR              (R_SCI3_BASE + R_SCI_RDR_OFFSET)
+#  define R_SCI3_SCMR             (R_SCI3_BASE + R_SCI_SCMR_OFFSET)
+#  define R_SCI3_SEMR             (R_SCI3_BASE + R_SCI_SEMR_OFFSET)
+#  define R_SCI3_SNFR             (R_SCI3_BASE + R_SCI_SNFR_OFFSET)
+#  define R_SCI3_SIMR1            (R_SCI3_BASE + R_SCI_SIMR1_OFFSET)
+#  define R_SCI3_SIMR2            (R_SCI3_BASE + R_SCI_SIMR2_OFFSET)
+#  define R_SCI3_SIMR3            (R_SCI3_BASE + R_SCI_SIMR3_OFFSET)
+#  define R_SCI3_SISR             (R_SCI3_BASE + R_SCI_SISR_OFFSET)
+#  define R_SCI3_SPMR             (R_SCI3_BASE + R_SCI_SPMR_OFFSET)
+#  define R_SCI3_TDRHL            (R_SCI3_BASE + R_SCI_TDRHL_OFFSET)
+#  define R_SCI3_FTDRHL           (R_SCI3_BASE + R_SCI_FTDRHL_OFFSET)
+#  define R_SCI3_RDRHL            (R_SCI3_BASE + R_SCI_RDRHL_OFFSET)
+#  define R_SCI3_FRDRHL           (R_SCI3_BASE + R_SCI_FRDRHL_OFFSET)
+#  define R_SCI3_MDDR             (R_SCI3_BASE + R_SCI_MDDR_OFFSET)
+#  define R_SCI3_DCCR             (R_SCI3_BASE + R_SCI_DCCR_OFFSET)
+#  define R_SCI3_FCR              (R_SCI3_BASE + R_SCI_FCR_OFFSET)
+#  define R_SCI3_FDR              (R_SCI3_BASE + R_SCI_FDR_OFFSET)
+#  define R_SCI3_LSR              (R_SCI3_BASE + R_SCI_LSR_OFFSET)
+#  define R_SCI3_CDR              (R_SCI3_BASE + R_SCI_CDR_OFFSET)
+#  define R_SCI3_SPTR             (R_SCI3_BASE + R_SCI_SPTR_OFFSET)
+
+/* SCI9  Registers (FIFO; same mask as SCI2, bsp_feature.h:514
+ */
 
 #  define R_SCI9_SMR              (R_SCI9_BASE + R_SCI_SMR_OFFSET)
 #  define R_SCI9_BRR              (R_SCI9_BASE + R_SCI_BRR_OFFSET)

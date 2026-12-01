@@ -42,3 +42,7 @@ config RA_HAVE_SCI2_UART
 config RA_HAVE_SCI9_UART
 	bool
 	default n
+
+config RA_HAVE_SCI3_SPI
+	bool
+	default n

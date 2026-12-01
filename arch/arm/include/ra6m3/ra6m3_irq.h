@@ -88,6 +88,19 @@
 #define SCI9_ERI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive error */
 #endif
 
+/* SCI3: classic SCI, IELSR events 0x186-0x189 (RXI/TXI/TEI/ERI,
+ * ra6m3_icu.h:77-80). Kept after the SCI9 block so SCI9's soft-allocated
+ * IELSR channels stay stable when SCI3 is enabled; R3 polls, nothing
+ * wires these yet.
+ */
+
+#if defined(CONFIG_RA_HAVE_SCI3_SPI)
+#define SCI3_RXI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive data full */
+#define SCI3_TXI   (RA_IRQ_FIRST + __COUNTER__)  /* Transmit data empty */
+#define SCI3_TEI   (RA_IRQ_FIRST + __COUNTER__)  /* Transmit end */
+#define SCI3_ERI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive error */
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

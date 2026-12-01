@@ -29,4 +29,8 @@ endif()
 
 set(SRCS ra_allocateheap.c ra_irq.c ra_timerisr.c ra_gpio.c)
 
+if(CONFIG_SCI3_SPIDRIVER)
+  list(APPEND SRCS ra_sci_spi.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
