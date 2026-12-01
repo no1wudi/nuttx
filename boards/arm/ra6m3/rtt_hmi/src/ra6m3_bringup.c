@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <syslog.h>
 
+#include "ra_sci_spi.h"
 #include "rtt_hmi.h"
 
 /****************************************************************************
@@ -46,5 +47,23 @@
 int rtt_hmi_bringup(void)
 {
   syslog(LOG_INFO, "Bringup rtt_hmi...\n");
+
+#ifdef CONFIG_RTT_HMI_RW007_PROBE
+  /* One-shot RW007 probe; worst case ~2s (reset pulse + 1s bounded
+   * boot wait + settle + transfer retries) before the syslog lines.
+   */
+
+  FAR struct spi_dev_s *spi = ra_sci_spi_register(3);
+
+  if (spi == NULL)
+    {
+      syslog(LOG_ERR, "rw007: sci3 spi register failed\n");
+    }
+  else
+    {
+      ra_rw007_probe(spi);
+    }
+#endif
+
   return OK;
 }

@@ -31,6 +31,8 @@
 
 #include <stdint.h>
 
+#include <nuttx/spi/spi.h>
+
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -54,6 +56,19 @@
  ****************************************************************************/
 
 int rtt_hmi_bringup(void);
+
+#ifdef CONFIG_RTT_HMI_RW007_PROBE
+/****************************************************************************
+ * Name: ra_rw007_probe
+ *
+ * Description:
+ *   One-shot RW007 module probe: reset pulse, settle, GET_VSR frame
+ *   exchange, version to syslog.  spi comes from ra_sci_spi_register(3).
+ *
+ ****************************************************************************/
+
+int ra_rw007_probe(FAR struct spi_dev_s *spi);
+#endif
 
 #endif /* __ASSEMBLY__ */
 #endif /* __BOARDS_ARM_RA6M3_RTT_HMI_SRC_H */

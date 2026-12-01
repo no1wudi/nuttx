@@ -90,6 +90,21 @@
 #define PFS_PSEL_SCI9               (0x05 << R_PFS_PSEL_SHIFT)
 #define PFS_PSEL_SCI3               (0x05 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:88 RA_PSEL_SCI_3 */
 
+/* RW007 WiFi module GPIOs (rtt_hmi board wiring; levels per hmi_board dts).
+ * cfg is the raw PmnPFS value written by ra_configgpio().
+ * CS   P308: output, pre-driven high (inactive, chip select is low-active).
+ * RST  P312: output, pre-driven low; the module's nRST is LOW while
+ * held in reset and HIGH when released (the hmi_board dts marks the
+ * GPIO ACTIVE_HIGH - zephyr logical-assert semantics, physical level
+ * is as stated here).
+ * INT/BUSY P015: input, pull-up (module pulls the line low while busy;
+ * falling edge announces a slave event).
+ */
+
+#define GPIO_RW007_CS               (gpio_pinset_t){ PORT3,PIN8,  (R_PFS_PDR | R_PFS_PODR) }
+#define GPIO_RW007_RST              (gpio_pinset_t){ PORT3,PIN12, (R_PFS_PDR) }
+#define GPIO_RW007_INT              (gpio_pinset_t){ PORT0,PIN15, (R_PFS_PCR) }
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

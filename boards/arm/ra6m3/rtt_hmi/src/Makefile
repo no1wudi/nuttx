@@ -22,6 +22,16 @@
 
 include $(TOPDIR)/Make.defs
 
+# Board glue reaches the family/common arch headers (ra_gpio.h, ra_sci_spi.h,
+# pinmap defs) directly; am67 t3-gem-o1/src/Makefile precedent.
+
+CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)$(DELIM)arch$(DELIM)arm$(DELIM)src$(DELIM)ra6m3
+CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)$(DELIM)arch$(DELIM)arm$(DELIM)src$(DELIM)common$(DELIM)renesas$(DELIM)ra
+
 CSRCS = ra6m3_boot.c ra6m3_bringup.c
+
+ifeq ($(CONFIG_RTT_HMI_RW007_PROBE),y)
+CSRCS += rw007_probe.c
+endif
 
 include $(TOPDIR)/boards/Board.mk

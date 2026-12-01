@@ -22,6 +22,17 @@
 
 set(SRCS ra6m3_boot.c ra6m3_bringup.c)
 
+if(CONFIG_RTT_HMI_RW007_PROBE)
+  list(APPEND SRCS rw007_probe.c)
+endif()
+
 target_sources(board PRIVATE ${SRCS})
+
+# Board sources include arch headers directly ("ra_gpio.h", "ra_sci_spi.h",
+# "arm_internal.h"); list the arch include dirs here instead of relying on
+# global propagation.
+
+target_include_directories(
+  board PRIVATE ${NUTTX_CHIP_ABS_DIR} ${NUTTX_CHIP_ABS_DIR}/common/renesas/ra)
 
 set_property(GLOBAL PROPERTY LD_SCRIPT "${NUTTX_BOARD_DIR}/scripts/rtt_hmi.ld")
