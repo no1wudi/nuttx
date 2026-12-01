@@ -21,5 +21,5 @@
 # ##############################################################################
 
 if(CONFIG_RW007)
-  target_sources(drivers PRIVATE rw007_core.c)
+  target_sources(drivers PRIVATE rw007_core.c rw007_netdev.c)
 endif()

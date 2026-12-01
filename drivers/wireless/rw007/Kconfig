@@ -25,6 +25,9 @@ config RW007
 	default n
 	select SPI
 	select SCHED_HPWORK
+	select MM_IOB
+	select DRIVERS_IEEE80211
+	select ARCH_HAVE_NETDEV_STATISTICS
 	---help---
 		Realtek RW007 SPI WiFi module driver (RTL8710BN-based, SPI
 		slave).  The chip-agnostic core lives here; the board selects a
@@ -51,5 +54,22 @@ config RW007_DEBUG
 		Keep exchange/INT event counters (the analog of RT-Thread's
 		WLAN_DEV_MONITOR packet struct, spi_wifi_rw007.c:41-49, :643-651)
 		and print them at the end of the boot path.
+
+config RW007_SSID
+	string "Static station-mode SSID (thin join slice)"
+	default ""
+	---help---
+		AP name joined at ifup over RW007_CMD_JOIN (RTT wlan_join
+		src:976-988).  Empty disables the static join; the control plane
+		(scan/connect ioctls) is the R4-4 rung.
+
+config RW007_PASSKEY
+	string "Static station-mode passkey"
+	default ""
+	---help---
+		Passphrase for the static join; sent as the
+		rw007_ap_info_value.passwd field (inc :164-168).  Empty in the
+		committed defconfig: set locally for association tests - a real
+		passkey must never enter the repo.
 
 endif # RW007

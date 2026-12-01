@@ -22,8 +22,10 @@
 
 /****************************************************************************
  * RW007 driver core: device state, boot path (design 4.2), the SPI
- * exchange transaction with whole-transaction retry (design 4.7), the INT
- * irq -> HPWORK pump skeleton (design 4.1) and rw007_register().
+ * exchange transaction with whole-transaction retry (design 4.7), the
+ * INT-irq -> HPWORK pump (design 4.1/4.2: TX drain per 4.4, RESP stash
+ * per 4.5.5, RX/CB routing via the rw007_netdev.c boundary), the
+ * serialized cmd channel (design 4.6) and rw007_register().
  *
  * The frame protocol facts are cited to the RT-Thread original (RTT =
  * reference/rw007/, inc/spi_wifi_rw007.h + src/spi_wifi_rw007.c) and the
@@ -34,11 +36,12 @@
  *
  * Wire-protocol summary (all hardware-verified in R3, see ra6m3-notes.md):
  * one transaction = stage-1 cmd-phase header exchange, a CS toggle, a
- * stage-2 data-phase header exchange, then the data phase.  This module
- * firmware serves the response prepared from a request frame at the NEXT
- * CS edge, so the stage boundary is a CS toggle (deviates from the RTT/ZP
- * single-envelope reference; R3-5n run 3).  The RESP packet for a command
- * is fetched by later rx-only exchanges.
+ * stage-2 data-phase header exchange with the data phase inside the held
+ * stage-2 CS envelope.  This module firmware serves the response prepared
+ * from a request frame at the NEXT CS edge, so the stage boundary is a CS
+ * toggle (deviates from the RTT/ZP single-envelope reference; R3-5n run
+ * 3), and it only serves a pushed packet whose data phase shares the
+ * stage-2 envelope (R4-1 finding, ra6m3-notes.md).
  ****************************************************************************/
 
 /****************************************************************************
@@ -47,14 +50,19 @@
 
 #include <nuttx/config.h>
 
+#include <sys/types.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
+#include <nuttx/mutex.h>
+#include <nuttx/semaphore.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/debug.h>
 #include <syslog.h>
 
@@ -76,10 +84,29 @@
 
 static void rw007_pump_sched(FAR void *arg);
 static void rw007_pump(FAR void *arg);
+static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
+                      unsigned int txlen);
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: rw007_schedule
+ *
+ * Description:
+ *   Queue the pump on HPWORK if it is not already queued (design 4.2:
+ *   IDLE -> SCHEDULED on INT irq | tx enqueue | cmd submit).
+ *
+ ****************************************************************************/
+
+void rw007_schedule(FAR struct rw007_dev_s *dev)
+{
+  if (work_available(&dev->work))
+    {
+      work_queue(HPWORK, &dev->work, rw007_pump, dev, 0);
+    }
+}
 
 /****************************************************************************
  * Name: rw007_int_event
@@ -87,7 +114,8 @@ static void rw007_pump(FAR void *arg);
  * Description:
  *   Coalesce one INT irq into the pending flag and schedule the pump on
  *   HPWORK (gs2200m.c:927-936, :3348-3367 shape; design 4.1: no SPI in
- *   irq context).
+ *   irq context; edge events during an exchange coalesce into the flag,
+ *   design 4.3).
  *
  ****************************************************************************/
 
@@ -97,10 +125,6 @@ static void rw007_int_event(FAR struct rw007_dev_s *dev)
 
   if (dev->pending)
     {
-      /* Already pended; the pump will run once (edge events during an
-       * exchange coalesce here, design 4.3).
-       */
-
       leave_critical_section(flags);
       return;
     }
@@ -109,7 +133,15 @@ static void rw007_int_event(FAR struct rw007_dev_s *dev)
   leave_critical_section(flags);
 
   dev->bus->ops->int_disable(dev->bus);
-  work_queue(HPWORK, &dev->work, rw007_pump, dev, 0);
+
+  /* Delayed queueing: HPWORK outranks the apps (224 vs 100), and the
+   * module pulses INT continuously through long busy phases (auto
+   * connect scanning) - an immediate queue per edge would starve nsh.
+   * 20 ms trades a little RX latency for the system staying alive
+   * (Q-2/R4-5 may revisit).
+   */
+
+  work_queue(HPWORK, &dev->work, rw007_pump, dev, MSEC2TICK(20));
 }
 
 /****************************************************************************
@@ -127,7 +159,9 @@ static void rw007_pump_sched(FAR void *arg)
 
   /* The boot path owns the INT pin until it completes: pre-ready events
    * (module boot pulses) are dropped here so the pump never reconfigures
-   * INT (pull-up) ahead of the probe-verified boot sequence.
+   * INT (pull-up) ahead of the probe-verified boot sequence (R4-1
+   * finding, ra6m3-notes.md).  Boot commands reach the pump through the
+   * explicitly scheduled cmd channel instead.
    */
 
   if (!dev->ready)
@@ -139,27 +173,309 @@ static void rw007_pump_sched(FAR void *arg)
 }
 
 /****************************************************************************
+ * Name: rw007_tx_alloc / rw007_tx_free / rw007_tx_push /
+ *       rw007_tx_pending
+ *
+ * Description:
+ *   TX pool helpers under the tx spinlock (design 4.3: pool+queue
+ *   guard).  alloc hands out a free staging buffer, push appends a
+ *   filled buffer's index to the FIFO, pop fetches the oldest queued
+ *   buffer for the pump.  Producers: transmit() and rw007_cmd; consumer:
+ *   pump.
+ *
+ ****************************************************************************/
+
+FAR struct rw007_txbuf_s *
+rw007_tx_alloc(FAR struct rw007_dev_s *dev)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+  FAR struct rw007_txbuf_s *buf = NULL;
+  int i;
+
+  for (i = 0; i < RW007_TX_POOL_SIZE; i++)
+    {
+      if (!dev->tx[i].busy)
+        {
+          dev->tx[i].busy = true;
+          buf = &dev->tx[i];
+          break;
+        }
+    }
+
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
+  return buf;
+}
+
+void rw007_tx_free(FAR struct rw007_dev_s *dev,
+                   FAR struct rw007_txbuf_s *buf)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+
+  buf->busy = false;
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
+}
+
+void rw007_tx_push(FAR struct rw007_dev_s *dev,
+                   FAR struct rw007_txbuf_s *buf)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+
+  dev->tx_ring[dev->tx_head] = buf - &dev->tx[0];
+  dev->tx_head = (dev->tx_head + 1) % RW007_TX_POOL_SIZE;
+  dev->tx_count++;
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
+}
+
+static FAR struct rw007_txbuf_s *rw007_tx_pop(FAR struct rw007_dev_s *dev)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+  FAR struct rw007_txbuf_s *buf = NULL;
+
+  if (dev->tx_count > 0)
+    {
+      buf = &dev->tx[dev->tx_ring[dev->tx_tail]];
+      dev->tx_tail = (dev->tx_tail + 1) % RW007_TX_POOL_SIZE;
+      dev->tx_count--;
+    }
+
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
+  return buf;
+}
+
+static bool rw007_tx_pending(FAR struct rw007_dev_s *dev)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+  bool pending = dev->tx_count > 0;
+
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
+  return pending;
+}
+
+/****************************************************************************
+ * Name: rw007_resp_dispatch
+ *
+ * Description:
+ *   Stash one DATA_TYPE_RESP packet into the waiting cmd slot and post
+ *   the semaphore (design 4.5.5; RTT stash + event shape src :714-733).
+ *   The waiter holds the cmd mutex, so the pump never locks here - the
+ *   waiting/expect handshake keeps a stale RESP from a previous command
+ *   out of the stash.  RESP layout rw007_resp {cmd, len, result, value}
+ *   (RTT inc :219-224; nonzero result = command failed on the module).
+ *
+ ****************************************************************************/
+
+static void rw007_resp_dispatch(FAR struct rw007_dev_s *dev,
+                                FAR const uint8_t *payload, uint32_t len)
+{
+  uint32_t rcmd;
+  uint32_t vlen;
+  int32_t result;
+
+  if (len < 12 || !dev->cmd_waiting)
+    {
+      return;
+    }
+
+  rcmd = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+         ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+  vlen = (uint32_t)payload[4] | ((uint32_t)payload[5] << 8) |
+         ((uint32_t)payload[6] << 16) | ((uint32_t)payload[7] << 24);
+  result = (int32_t)((uint32_t)payload[8] | ((uint32_t)payload[9] << 8) |
+                     ((uint32_t)payload[10] << 16) |
+                     ((uint32_t)payload[11] << 24));
+
+  if (rcmd != dev->cmd_expect)
+    {
+      return;
+    }
+
+  /* resp.len is the value length (RTT inc :219-224); bound it by the
+   * bytes actually received
+   */
+
+  if (vlen > len - 12)
+    {
+      vlen = len - 12;
+    }
+
+  if (vlen > sizeof(dev->cmd_value))
+    {
+      vlen = sizeof(dev->cmd_value);
+    }
+
+  memcpy(dev->cmd_value, &payload[12], vlen);
+  dev->cmd_vlen = vlen;
+  dev->cmd_result = result;
+  dev->cmd_waiting = false;
+  nxsem_post(&dev->respsem);
+}
+
+/****************************************************************************
+ * Name: rw007_rx_dispatch
+ *
+ * Description:
+ *   Route one S2M data phase by its packet type (design 4.5): ethernet
+ *   frames and CB carrier events go to the netdev layer, RESP packets
+ *   feed the cmd channel.
+ *
+ ****************************************************************************/
+
+static void rw007_rx_dispatch(FAR struct rw007_dev_s *dev, int len)
+{
+  FAR struct rw007_data_hdr_s *dhdr =
+    (FAR struct rw007_data_hdr_s *)dev->data_rx;
+  uint32_t dlen = dhdr->data_len;
+  uint32_t dtype = dhdr->data_type;
+
+  if (len < RW007_DATA_HDR_LEN ||
+      dlen > (uint32_t)(len - RW007_DATA_HDR_LEN))
+    {
+      return;
+    }
+
+  if (dtype == RW007_DATA_TYPE_RESP)                 /* design 4.5.5 */
+    {
+      rw007_resp_dispatch(dev, &dev->data_rx[RW007_DATA_HDR_LEN], dlen);
+    }
+  else
+    {
+      rw007_netdev_rx(dev, dtype, &dev->data_rx[RW007_DATA_HDR_LEN],
+                      dlen);
+    }
+}
+
+/****************************************************************************
  * Name: rw007_pump
  *
  * Description:
- *   HPWORK pump.  R4-1 stub: log the INT event and re-arm the irq; the
- *   full frame-moving pump state machine arrives with the netdev (R4-2+,
- *   design 4.2).
+ *   HPWORK pump, design 4.2 state machine: drain queued TX packets one
+ *   per exchange, route every S2M data phase, and keep exchanging while
+ *   the slave still holds data (rxtxbuf slave_tx_buf, RTT :493-499) or
+ *   INT is low (Q-2 fallback: level-keep), bounded per run - remaining
+ *   work re-queues the pump instead of hogging HPWORK.  INT stays
+ *   disabled for the whole run (edge events during an exchange are
+ *   covered by the level/CONTINUE checks, design 4.3).
  *
  ****************************************************************************/
 
 static void rw007_pump(FAR void *arg)
 {
   FAR struct rw007_dev_s *dev = (FAR struct rw007_dev_s *)arg;
+  FAR struct rw007_txbuf_s *buf;
+  bool progress = false;
+  bool more = false;
+  int idle = 0;
+  int len;
+  int i;
 
-#ifdef CONFIG_RW007_DEBUG
-  dev->events++;
-#endif
-
-  syslog(LOG_INFO, "rw007: pump: INT event (falling)\n");
-
+  dev->bus->ops->int_disable(dev->bus);
   dev->pending = false;
+
+  for (i = 0; i < RW007_PUMP_MAX_XFER; i++)
+    {
+      bool pushed;
+
+      buf = rw007_tx_pop(dev);
+      pushed = buf != NULL;
+      len = rw007_xfer(dev, pushed ? buf->data : NULL,
+                       pushed ? buf->data[0] | (buf->data[1] << 8) : 0);
+      if (len < 0)
+        {
+          if (pushed)
+            {
+              rw007_tx_free(dev, buf);
+            }
+
+          break;
+        }
+
+      if (pushed)
+        {
+          /* Drained one packet: release the staging buffer and tell the
+           * upper half to feed the next (design 4.4.3, NU:369-378).
+           */
+
+          rw007_tx_free(dev, buf);
+          rw007_netdev_txdone(dev);
+          idle = 0;
+          progress = true;
+        }
+
+      if (len > 0)
+        {
+          idle = 0;
+          progress = true;
+        }
+
+      rw007_rx_dispatch(dev, len);
+
+      if (pushed)
+        {
+          /* The module prepares the response to a pushed packet and
+           * serves it on a later exchange (RTT empty-read after
+           * success, src :759-781; the R4-1 cmd flow).  A few bounded
+           * rx-only reads fetch it without waiting for the next INT
+           * event (which is dropped pre-ready, and pulse-shaped per
+           * the R4-1 finding).
+           */
+
+          int t;
+
+          for (t = 0; t < RW007_RESP_READS; t++)
+            {
+              up_mdelay(RW007_XFER_RETRY_DELAY_MS);
+              len = rw007_xfer(dev, NULL, 0);
+              if (len < 0)
+                {
+                  break;
+                }
+
+              if (len > 0)
+                {
+                  idle = 0;
+                  progress = true;
+                }
+
+              rw007_rx_dispatch(dev, len);
+            }
+        }
+
+      /* The module holds INT low while it is busy (R4-1 finding), so a
+       * level-low read alone cannot drive the CONTINUE loop: without a
+       * progress cap a long busy phase (e.g. module auto-connect
+       * activity) livelocks the pump on HPWORK.  Keep exchanging while
+       * tx work or slave data remains (design 4.2 CONTINUE, RTT :493-
+       * 499), but stop after a run of empty exchanges and let the INT
+       * edges re-schedule (Q-2 open question; R4-5 hardening target).
+       */
+
+      idle++;
+      more = rw007_tx_pending(dev) || (dev->rxtxbuf >> 4) != 0;
+      if (!more && idle < RW007_PUMP_IDLE_LIMIT)
+        {
+          more = dev->bus->ops->int_level(dev->bus) == 0;
+        }
+
+      if (!more)
+        {
+          break;
+        }
+    }
+
   dev->bus->ops->int_enable(dev->bus);
+
+  if (i >= RW007_PUMP_MAX_XFER && progress)
+    {
+      /* Budget exhausted with real progress: re-queue the remainder
+       * after a short gap (design 4.2: the pump re-queues itself while
+       * state != IDLE).  The gap matters: HPWORK outranks the apps, so
+       * an immediate re-queue during a long module-busy phase (auto
+       * connect scanning pulses INT constantly) would starve every
+       * lower-priority thread, nsh included.
+       */
+
+      work_queue(HPWORK, &dev->work, rw007_pump, dev, MSEC2TICK(20));
+    }
 }
 
 /****************************************************************************
@@ -171,11 +487,12 @@ static void rw007_pump(FAR void *arg)
  *   header as a full CS envelope, CS toggle, stage-2 data-phase header
  *   opening a held envelope with the data phase inside it, retried as a
  *   whole on any header failure (RTT :524-543; design 4.7).
- *   When @p push is true the command packet {cmd, len, value} is built
- *   into the data phase (M2S); a push=false run is the rx-only read the
+ *   When @p txbuf is non-NULL its [8-byte data header][payload] image is
+ *   the data phase (M2S, SRDY-gated); a NULL run is the rx-only read the
  *   reference data thread performs after each success (RTT :754-784).
  *   The data phase clocks max(SRDY-guarded M2S, S2M) rounded up to a
- *   word, capped at the boot-path window.
+ *   word.  The S2M image lands in dev->data_rx, the stage-2 slave
+ *   rxtxbuf byte in dev->rxtxbuf.
  *
  * Returned Value:
  *   The data-phase length (>= 0, headers valid) or -EIO (slave header
@@ -183,18 +500,18 @@ static void rw007_pump(FAR void *arg)
  *
  ****************************************************************************/
 
-static int rw007_xfer(FAR struct rw007_dev_s *dev, bool push, uint8_t cmd,
-                      FAR const uint8_t *val, uint8_t vlen)
+static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
+                      unsigned int txlen)
 {
   FAR struct rw007_bus_s *bus = dev->bus;
   FAR struct rw007_master_req_s *req =
     (FAR struct rw007_master_req_s *)dev->hdr_tx;
   FAR struct rw007_slave_resp_s *resp =
     (FAR struct rw007_slave_resp_s *)dev->hdr_rx;
-  FAR struct rw007_data_hdr_s *dhdr =
-    (FAR struct rw007_data_hdr_s *)dev->data_tx;
-  uint16_t m2s = push ? (uint16_t)(RW007_DATA_HDR_LEN + 8 + vlen) : 0;
+  uint16_t m2s = txbuf != NULL ?
+                 (uint16_t)(RW007_DATA_HDR_LEN + txlen) : 0;
   uint16_t seq = dev->seq;
+  uint16_t rxwin = RW007_DATA_HDR_LEN + RW007_SPI_MAX_DATA_LEN;
   bool m2s_go;
   uint16_t srdy;
   uint16_t xfer;
@@ -202,23 +519,6 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, bool push, uint8_t cmd,
   int ret;
 
   dev->seq++;
-
-  if (push)
-    {
-      memset(dev->data_tx, 0, RW007_DATA_HDR_LEN + RW007_CMD_HDR_LEN + vlen);
-      dhdr->data_len = RW007_CMD_HDR_LEN + vlen;
-      dhdr->data_type = RW007_DATA_TYPE_CMD;
-      dev->data_tx[8] = cmd;
-      /* cmd frame len (u32 at [12..15]) stays 0 from the memset when
-       * vlen == 0; the value bytes follow from [16]
-       */
-
-      dev->data_tx[12] = vlen;
-      if (vlen > 0)
-        {
-          memcpy(&dev->data_tx[16], val, vlen);
-        }
-    }
 
   for (attempt = 0; attempt < RW007_XFER_RETRIES; attempt++)
     {
@@ -306,6 +606,8 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, bool push, uint8_t cmd,
           continue;
         }
 
+      dev->rxtxbuf = resp->rxtxbuf;
+
       /* Data phase: master data only when the slave advertises SRDY;
        * length = max(SRDY-guarded M2S, S2M) rounded up to a word (RTT
        * :461-492; ZP c :267-295).  The tx tail beyond the packet is
@@ -313,7 +615,7 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, bool push, uint8_t cmd,
        */
 
       srdy = (resp->typeflag & RW007_SLAVE_FLAG_SRDY) != 0;
-      m2s_go = srdy && push;
+      m2s_go = srdy && txbuf != NULL;
       xfer = m2s_go ? m2s : 0;
       if (resp->s2m_len > xfer)
         {
@@ -321,20 +623,20 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, bool push, uint8_t cmd,
         }
 
       xfer = (uint16_t)((xfer + 3) & ~3);
-      if (xfer > RW007_BOOT_BUF_LEN)
+      if (xfer > rxwin)
         {
-          xfer = RW007_BOOT_BUF_LEN;
+          xfer = (uint16_t)rxwin;
         }
 
       if (m2s_go && xfer > m2s)
         {
-          memset(dev->data_tx + m2s, 0, xfer - m2s);
+          memset(txbuf + m2s, 0, xfer - m2s);
         }
 
       if (xfer > 0)
         {
-          memset(dev->data_rx, 0, RW007_BOOT_BUF_LEN);
-          ret = bus->ops->exchange(bus, m2s_go ? dev->data_tx : NULL,
+          memset(dev->data_rx, 0, rxwin);
+          ret = bus->ops->exchange(bus, m2s_go ? txbuf : NULL,
                                    dev->data_rx, xfer, RW007_BUS_CS_AUTO);
           if (ret < 0)
             {
@@ -358,56 +660,14 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, bool push, uint8_t cmd,
 }
 
 /****************************************************************************
- * Name: rw007_resp_scan
- *
- * Description:
- *   Scan a data-phase buffer for the DATA_TYPE_RESP packet answering
- *   @p cmd (R3-verified GET_VSR scan shape; RESP layout rw007_resp, RTT
- *   inc :219-224: nonzero result = command failed on the module).
- *
- * Returned Value:
- *   true when the RESP packet for @p cmd was found.
- *
- ****************************************************************************/
-
-static bool rw007_resp_scan(FAR const uint8_t *rxbuf, int len, uint8_t cmd,
-                            FAR uint32_t *result, FAR const uint8_t **value,
-                            FAR uint32_t *vlen)
-{
-  uint32_t dtype;
-  uint32_t rcmd;
-
-  if (len < 20)
-    {
-      return false;
-    }
-
-  dtype = (uint32_t)rxbuf[4] | ((uint32_t)rxbuf[5] << 8) |
-          ((uint32_t)rxbuf[6] << 16) | ((uint32_t)rxbuf[7] << 24);
-  rcmd = (uint32_t)rxbuf[8] | ((uint32_t)rxbuf[9] << 8) |
-         ((uint32_t)rxbuf[10] << 16) | ((uint32_t)rxbuf[11] << 24);
-
-  if (dtype != RW007_DATA_TYPE_RESP || rcmd != cmd)
-    {
-      return false;
-    }
-
-  *vlen = (uint32_t)rxbuf[12] | ((uint32_t)rxbuf[13] << 8) |
-          ((uint32_t)rxbuf[14] << 16) | ((uint32_t)rxbuf[15] << 24);
-  *result = (uint32_t)rxbuf[16] | ((uint32_t)rxbuf[17] << 8) |
-            ((uint32_t)rxbuf[18] << 16) | ((uint32_t)rxbuf[19] << 24);
-  *value = &rxbuf[20];
-  return true;
-}
-
-/****************************************************************************
  * Name: rw007_cmd
  *
  * Description:
- *   Submit one command packet and fetch its RESP by follow-up rx-only
- *   exchanges (R3-verified GET_VSR flow; RTT spi_set_data :866-886 waits the
- *   RESP event the same way).  The R4-1 boot path is the only caller;
- *   the pump-serialized cmd channel of design 4.6 arrives in R4-4.
+ *   Serialized command channel (design 4.6): build the command packet
+ *   into a TX staging buffer, submit it as pump work, wait on the
+ *   response semaphore with the RTT 10 s timeout (src :874, :894-898)
+ *   and copy the RESP value out.  The caller never touches the SPI bus;
+ *   only the pump exchanges (design 4.3).
  *
  * Input Parameters:
  *   dev    - device state.
@@ -418,67 +678,128 @@ static bool rw007_resp_scan(FAR const uint8_t *rxbuf, int len, uint8_t cmd,
  *   outcap - capacity of @p out.
  *
  * Returned Value:
- *   OK (result 0 on the module) or -EIO.
+ *   OK (module result 0); -ETIMEDOUT (no RESP in time); -EIO (exchange
+ *   failure or nonzero module result); -EBUSY (no staging buffer).
  *
  ****************************************************************************/
 
-static int rw007_cmd(FAR struct rw007_dev_s *dev, uint8_t cmd,
-                     FAR const uint8_t *val, uint8_t vlen,
-                     FAR uint8_t *out, size_t outcap)
+int rw007_cmd(FAR struct rw007_dev_s *dev, uint8_t cmd,
+              FAR const uint8_t *val, uint8_t vlen,
+              FAR uint8_t *out, size_t outcap)
 {
-  uint32_t result;
-  const uint8_t *value;
-  uint32_t vlen_r;
-  int len;
-  int t;
+  struct timespec ts;
+  FAR struct rw007_txbuf_s *buf;
+  FAR struct rw007_data_hdr_s *dhdr;
+  FAR struct rw007_cmd_pkt_s *cmdpkt;
+  int wait;
+  int ret;
+
+  nxmutex_lock(&dev->cmdlock);
+
+  /* A staging buffer from the shared pool (RTT single spi_tx mailbox,
+   * inc :277-281); transmit may hold all four, so wait bounded.
+   */
+
+  for (wait = 0; wait < RW007_CMD_TIMEOUT_MS / RW007_XFER_RETRY_DELAY_MS;
+       wait++)
+    {
+      buf = rw007_tx_alloc(dev);
+      if (buf != NULL)
+        {
+          break;
+        }
+
+      nxsched_usleep(RW007_XFER_RETRY_DELAY_MS * 1000);
+    }
+
+  if (buf == NULL)
+    {
+      nxmutex_unlock(&dev->cmdlock);
+      return -EBUSY;
+    }
+
+  dhdr = (FAR struct rw007_data_hdr_s *)buf->data;
+  cmdpkt = (FAR struct rw007_cmd_pkt_s *)&buf->data[RW007_DATA_HDR_LEN];
+
+  memset(cmdpkt, 0, RW007_CMD_HDR_LEN + vlen);
+  dhdr->data_len = RW007_CMD_HDR_LEN + vlen;
+  dhdr->data_type = RW007_DATA_TYPE_CMD;
+  cmdpkt->cmd = cmd;
+  cmdpkt->len = vlen;
+  if (vlen > 0)
+    {
+      memcpy(cmdpkt->value, val, vlen);
+    }
+
+  /* Arm the stash slot before submitting so the pump cannot miss the
+   * RESP (design 4.5.5); the reset drops any stale post from a
+   * previous command.
+   */
+
+  dev->cmd_expect = cmd;
+  dev->cmd_result = -EIO;
+  dev->cmd_vlen = 0;
+  dev->cmd_waiting = true;
+  nxsem_reset(&dev->respsem, 0);
 
 #ifdef CONFIG_RW007_DEBUG
   dev->xfers++;
 #endif
 
-  len = rw007_xfer(dev, true, cmd, val, vlen);
-  if (len < 0)
+  rw007_tx_push(dev, buf);
+  rw007_schedule(dev);
+
+  /* 10 s response timeout (RTT spi_set_data :874, :894-898) */
+
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_sec += RW007_CMD_TIMEOUT_MS / 1000;
+  ts.tv_nsec += (RW007_CMD_TIMEOUT_MS % 1000) * 1000000;
+  if (ts.tv_nsec >= 1000000000)
     {
-      return -EIO;
+      ts.tv_sec += 1;
+      ts.tv_nsec -= 1000000000;
     }
 
-  for (t = 0; t < RW007_RESP_READS; t++)
+  ret = nxsem_timedwait(&dev->respsem, &ts);
+  dev->cmd_waiting = false;
+
+  if (ret >= 0)
     {
-      len = rw007_xfer(dev, false, 0, NULL, 0);
-      if (len >= 0 &&
-          rw007_resp_scan(dev->data_rx, len, cmd, &result, &value,
-                          &vlen_r))
+      if (dev->cmd_result != 0)
         {
-          if (result != 0)
-            {
-              syslog(LOG_INFO, "rw007: cmd %u result: %u\n",
-                     cmd, (unsigned int)result);
-              return -EIO;
-            }
-
-          if (out != NULL && outcap > 0)
-            {
-              /* Bound the copy and NUL-terminate (version value cap is
-               * RW007_VERSION_MAX - 1, RTT src :925-929)
-               */
-
-              if (vlen_r > outcap - 1)
-                {
-                  vlen_r = outcap - 1;
-                }
-
-              memcpy(out, value, vlen_r);
-              out[vlen_r] = 0;
-            }
-
-          return OK;
+          syslog(LOG_INFO, "rw007: cmd %u result: %d\n",
+                 cmd, (int)dev->cmd_result);
+          ret = -EIO;
         }
+      else if (out != NULL && outcap > 0 && dev->cmd_vlen > 0)
+        {
+          size_t n = dev->cmd_vlen;
 
-      up_mdelay(RW007_XFER_RETRY_DELAY_MS);
+          if (n > outcap)
+            {
+              n = outcap;
+            }
+
+          memcpy(out, dev->cmd_value, n);
+
+          /* NUL-terminate when the caller left room (strings, e.g. the
+           * GET_VSR version); fixed-size values (MAC) fill the buffer
+           */
+
+          if (n < outcap)
+            {
+              out[n] = 0;
+            }
+        }
+    }
+  else
+    {
+      ret = -ETIMEDOUT;
+      syslog(LOG_ERR, "rw007: cmd %u: response timeout\n", cmd);
     }
 
-  syslog(LOG_ERR, "rw007: cmd %u: no response\n", cmd);
-  return -EIO;
+  nxmutex_unlock(&dev->cmdlock);
+  return ret;
 }
 
 /****************************************************************************
@@ -488,8 +809,9 @@ static int rw007_cmd(FAR struct rw007_dev_s *dev, uint8_t cmd,
  *   Device attach, design 4.2 boot path (R3-verified sequence): strap
  *   CLK high / CS low, RST pulse (bus attach; the INT irq is attached
  *   here too and the boot edges are logged), bounded INT level wait,
- *   settle, INT to pull-up + falling-edge irq (bus int_enable), GET_VSR
- *   version line, CMD_INIT and SET_MODE STATION.
+ *   settle, INT to pull-up + falling-edge irq (bus int_enable), then
+ *   GET_VSR version line, CMD_INIT and SET_MODE STATION over the cmd
+ *   channel.
  *
  * Returned Value:
  *   OK or -EIO.
@@ -540,20 +862,11 @@ static int rw007_boot(FAR struct rw007_dev_s *dev)
    */
 
   if (rw007_cmd(dev, RW007_CMD_INIT, NULL, 0, NULL, 0) != OK ||
-      rw007_cmd(dev, RW007_CMD_SET_MODE, (FAR uint8_t *)&mode, sizeof(mode),
-                NULL, 0) != OK)
+      rw007_cmd(dev, RW007_CMD_SET_MODE, (FAR uint8_t *)&mode,
+                sizeof(mode), NULL, 0) != OK)
     {
       return -EIO;
     }
-
-  dev->ready = true;
-
-  /* INT irq liveness (R4-1 gate): one harmless GET_VSR re-read; the
-   * module announces the RESP with an INT falling edge, which now
-   * schedules the pump.
-   */
-
-  rw007_cmd(dev, RW007_CMD_GET_VSR, NULL, 0, ver, sizeof(ver));
 
 #ifdef CONFIG_RW007_DEBUG
   syslog(LOG_INFO, "rw007: xfers %u retries %u INT events %u\n",
@@ -573,9 +886,9 @@ static int rw007_boot(FAR struct rw007_dev_s *dev)
  * Name: rw007_register
  *
  * Description:
- *   Run the device boot path on the bus and set the driver up (the netdev
- *   lower-half registration is the R4-2 rung).  The bus backend must have
- *   been initialized first (e.g. ra_rw007_bus_init()).
+ *   Run the device boot path on the bus, then create + register the
+ *   netdev lower half (ameba sequence, design 1.4).  The bus backend
+ *   must have been initialized first (e.g. ra_rw007_bus_init()).
  *
  * Input Parameters:
  *   bus - a bus instance filled by a bus backend init function.
@@ -600,6 +913,10 @@ int rw007_register(FAR struct rw007_bus_s *bus)
 
   dev->bus = bus;
   dev->seq = 1;
+  spin_lock_init(&dev->tx_lock);
+  spin_lock_init(&dev->rx_lock);
+  nxmutex_init(&dev->cmdlock);
+  nxsem_init(&dev->respsem, 0, 0);
 
   bus->handler = rw007_pump_sched;
   bus->arg = dev;
@@ -608,11 +925,20 @@ int rw007_register(FAR struct rw007_bus_s *bus)
   if (ret != OK)
     {
       /* The device state stays allocated on a failed boot: the HPWORK
-       * pump may already hold the pointer for a queued INT event, and
-       * the driver is single-instance.  The module is dead, so no
-       * netdev exists (R4-2).
+       * pump may already hold the pointer for a queued event, and the
+       * driver is single-instance.  The module is dead, so no netdev is
+       * registered.
        */
 
+      return ret;
+    }
+
+  dev->ready = true;
+
+  ret = rw007_netdev_init(dev);
+  if (ret != OK)
+    {
+      syslog(LOG_ERR, "rw007: netdev registration failed: %d\n", ret);
       return ret;
     }
 

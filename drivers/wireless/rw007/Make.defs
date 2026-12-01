@@ -22,9 +22,11 @@
 
 ifeq ($(CONFIG_RW007),y)
 
-# RW007 driver core (chip-agnostic; the bus backend lives arch-side)
+# RW007 driver core + netdev lower half (chip-agnostic; the bus backend
+# lives arch-side)
 
 CSRCS += rw007_core.c
+CSRCS += rw007_netdev.c
 
 # Include RW007 core build support
 
