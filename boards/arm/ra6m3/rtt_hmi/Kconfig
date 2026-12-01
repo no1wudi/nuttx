@@ -26,11 +26,4 @@
 
 if ARCH_BOARD_RTT_HMI
 
-config RTT_HMI_RW007_PROBE
-	bool "RW007 SPI probe (SCI3, GET_VSR)"
-	default n
-	depends on RA_SCI3_SPI
-	---help---
-		Probe the on-board RW007 at bringup: reset, INT wait, version to syslog.
-
 endif

@@ -30,8 +30,4 @@ CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)$(DELIM)arch$(DELIM)arm$(DELIM)src$(DELIM)com
 
 CSRCS = ra6m3_boot.c ra6m3_bringup.c
 
-ifeq ($(CONFIG_RTT_HMI_RW007_PROBE),y)
-CSRCS += rw007_probe.c
-endif
-
 include $(TOPDIR)/boards/Board.mk

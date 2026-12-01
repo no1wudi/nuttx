@@ -29,8 +29,11 @@
 #include <errno.h>
 #include <syslog.h>
 
-#include "ra_sci_spi.h"
-#include "rtt_hmi.h"
+#include <nuttx/wireless/rw007_bus.h>
+
+#ifdef CONFIG_RW007_RA_BUS
+#  include "ra_rw007_bus.h"
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -48,20 +51,22 @@ int rtt_hmi_bringup(void)
 {
   syslog(LOG_INFO, "Bringup rtt_hmi...\n");
 
-#ifdef CONFIG_RTT_HMI_RW007_PROBE
-  /* One-shot RW007 probe; worst case ~2s (reset pulse + 1s bounded
-   * boot wait + settle + transfer retries) before the syslog lines.
+#ifdef CONFIG_RW007_RA_BUS
+  /* RW007 SPI WiFi: bus init + driver boot path (strap, reset, boot
+   * wait, GET_VSR version line, CMD_INIT, SET_MODE).  Worst case ~2s
+   * (reset pulse + 1s bounded boot wait + settle + transfer retries)
+   * before the syslog lines.
    */
 
-  FAR struct spi_dev_s *spi = ra_sci_spi_register(3);
+  FAR struct rw007_bus_s *bus = ra_rw007_bus_init();
 
-  if (spi == NULL)
+  if (bus == NULL)
     {
-      syslog(LOG_ERR, "rw007: sci3 spi register failed\n");
+      syslog(LOG_ERR, "rw007: bus init failed\n");
     }
-  else
+  else if (rw007_register(bus) != OK)
     {
-      ra_rw007_probe(spi);
+      syslog(LOG_ERR, "rw007: register failed\n");
     }
 #endif
 
