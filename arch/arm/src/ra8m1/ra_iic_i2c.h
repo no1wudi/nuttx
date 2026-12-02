@@ -27,25 +27,6 @@
  * Included Files
  ****************************************************************************/
 
-#include <nuttx/config.h>
-
-#include <nuttx/i2c/i2c_master.h>
-
-/****************************************************************************
- * Public Function Prototypes
- ****************************************************************************/
-
-/****************************************************************************
- * Name: ra_iic_i2cbus_initialize
- *
- * Description:
- *   Initialize the selected IIC channel (0 or 1) as the generic NuttX
- *   I2C master interface.  Returns NULL if that channel is not enabled
- *   (CONFIG_RA_IICn) or bus is out of range.  Only ra_i2c.c (the
- *   bus-number dispatcher) calls this directly.
- *
- ****************************************************************************/
-
-FAR struct i2c_master_s *ra_iic_i2cbus_initialize(int bus);
+#include "renesas/ra/ra_iic.h"
 
 #endif /* __ARCH_ARM_SRC_RA8M1_RA_IIC_I2C_H */

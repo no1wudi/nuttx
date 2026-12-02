@@ -24,7 +24,8 @@
 #
 # Prompt-less bools describing which SCI channels exist on a chip.  Family
 # Kconfig files select these to describe their silicon; user-visible
-# channel enables stay family-side.
+# channel enables stay family-side, except the IIC ones: the IIC register
+# block is identical across RA, so RA_IIC0/IIC1 below are shared too.
 #
 
 config RA_HAVE_SCI0_UART
@@ -46,3 +47,23 @@ config RA_HAVE_SCI9_UART
 config RA_HAVE_SCI3_SPI
 	bool
 	default n
+
+config RA_HAVE_IIC0
+	bool
+	default n
+
+config RA_HAVE_IIC1
+	bool
+	default n
+
+config RA_IIC0
+	bool "I2C bus interface 0 (IIC0)"
+	default n
+	depends on RA_HAVE_IIC0
+	select I2C
+
+config RA_IIC1
+	bool "I2C bus interface 1 (IIC1)"
+	default n
+	depends on RA_HAVE_IIC1
+	select I2C

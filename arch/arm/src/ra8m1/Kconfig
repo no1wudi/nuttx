@@ -382,14 +382,6 @@ config RA_HAVE_GPT13
 	bool
 	default n
 
-config RA_HAVE_IIC0
-	bool
-	default n
-
-config RA_HAVE_IIC1
-	bool
-	default n
-
 # TODO: user-facing enable options go here, one per
 # RA_HAVE_* above (prompt, depends on RA_HAVE_*, select
 # the driver it wires up -- see README "Kconfig draft").
@@ -1086,12 +1078,6 @@ config RA_DTC
 		CPU normally.  Peripheral drivers that support it expose their
 		own per-channel options (e.g. RA_SCI9_TXDTC, RA_SCI9_RXDTC).
 
-config RA_IIC0
-	bool "I2C bus interface 0 (IIC0)"
-	default n
-	depends on RA_HAVE_IIC0
-	select I2C
-
 config RA_IIC0_DTC
 	bool "Transfer IIC0 message data through the DTC"
 	default n
@@ -1109,12 +1095,6 @@ config RA_IIC0_DTC
 		do, so they stay CPU-driven exactly as without this option.
 		The benefit scales with message length -- negligible for a
 		1-2 byte register read, real for a longer burst read.
-
-config RA_IIC1
-	bool "I2C bus interface 1 (IIC1)"
-	default n
-	depends on RA_HAVE_IIC1
-	select I2C
 
 config RA_IIC1_DTC
 	bool "Transfer IIC1 message data through the DTC"

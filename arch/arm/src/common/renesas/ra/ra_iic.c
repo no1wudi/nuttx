@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/arm/src/ra8m1/ra_iic_i2c.c
+ * arch/arm/src/common/renesas/ra/ra_iic.c
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -46,18 +46,18 @@
 #include "arm_internal.h"
 #include "chip.h"
 
-#include "hardware/ra8m1_iic.h"
-#include "hardware/ra8m1_mstp.h"
-#include "hardware/ra8m1_system.h"
+#include "hardware/ra_iic.h"
+#include "hardware/ra_mstp.h"
+#include "hardware/ra_system.h"
 #include "ra_icu.h"
 #include "ra_gpio.h"
 #include "ra_clockconfig.h"
-#include "ra_iic_i2c.h"
+#include "ra_iic.h"
 
 #ifdef CONFIG_RA_DTC
 #  include <nuttx/cache.h>
 
-#  include "hardware/ra8m1_dtc.h"
+#  include "hardware/ra_dtc.h"
 #  include "ra_dtc.h"
 #endif
 

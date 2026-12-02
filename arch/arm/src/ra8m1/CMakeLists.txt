@@ -32,7 +32,9 @@ if(CONFIG_RA_DTC)
 endif()
 
 if(CONFIG_RA_IIC0 OR CONFIG_RA_IIC1)
-  list(APPEND SRCS ra_iic_i2c.c)
+  # The IIC driver lives in the common layer; ra8m1 consumes it by path (see
+  # common/renesas/ra)
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_iic.c)
 endif()
 
 if(CONFIG_RA_SCI0_I2C
