@@ -48,12 +48,16 @@ config RW007_RA_BUS
 		when RW007 is enabled; board defconfigs only set CONFIG_RW007=y.
 
 config RW007_DEBUG
-	bool "RW007 frame/event counters"
+	bool "RW007 frame/event counters + bench fault injection"
 	default n
 	---help---
 		Keep exchange/INT event counters (the analog of RT-Thread's
-		WLAN_DEV_MONITOR packet struct, spi_wifi_rw007.c:41-49, :643-651)
-		and print them at the end of the boot path.
+		WLAN_DEV_MONITOR packet struct, spi_wifi_rw007.c:41-49, :643-651),
+		print them at the end of the boot path, and enable the bench
+		fault-injection ioctls (RW007_IOC_INJECT / RW007_IOC_STATS,
+		rw007_bus.h) for exercising the failure paths on hardware.
+		Counters are logged by RW007_IOC_STATS, the TX watchdog and the
+		boot path.  Fault injection is never armed by the driver itself.
 
 config RW007_SSID
 	string "Static station-mode SSID (thin join slice)"

@@ -91,6 +91,20 @@
 
 #define RW007_PUMP_IDLE_LIMIT      4
 
+/* TX watchdog (design 4.7, PM scope ruling: detect + go down only, no
+ * module reset): a staging buffer queued longer than this means the pump
+ * cannot drain (module SPI-side hang) - flush the tx queue and drop the
+ * carrier; restoring the link is the operator's action.
+ */
+
+#define RW007_TX_WATCHDOG_MS       5000
+
+/* Pump re-check interval while a failed exchange leaves packets queued
+ * (the watchdog needs pump runs to age out)
+ */
+
+#define RW007_WATCHDOG_POLL_MS     1000
+
 /* SPI buffer sizing (RTT inc :130-131) */
 
 #define RW007_SPI_MAX_DATA_LEN     1520
@@ -243,6 +257,11 @@ struct rw007_data_hdr_s
 #define RW007_SEC_WPA2             0x00400000
 #define RW007_SEC_WPA3             0x00800000
 #define RW007_SECURITY_OPEN        0x00000000
+/* RW007_SECURITY_UNKNOWN = 0xffffffff (rt-thread-dev_wlan.h:133-134,
+ * "Do not pass this to the join function")
+ */
+
+#define RW007_SECURITY_UNKNOWN     0xffffffff
 #define RW007_SECURITY_WPA2_AES_PSK (RW007_SEC_WPA2 | RW007_SEC_AES)
 
 /* Mode value for SET_MODE: RT_WLAN_STATION = 1, RT_WLAN_AP = 2
@@ -266,6 +285,12 @@ struct rw007_data_hdr_s
 
 #define RW007_ASSOC_WAIT_MS        30000
 #define RW007_ASSOC_POLL_MS        250
+
+/* Bounded wait for a CMD_SCAN to complete (SCAN_DONE; R4-4 evidence:
+ * a full scan lands well inside ~2 s, wait 2x for churn windows)
+ */
+
+#define RW007_SCAN_WAIT_MS         6000
 
 /* JOIN value wire layout pin (rt-thread-dev_wlan.h offsets above); a
  * mismatch breaks the build instead of the association.
@@ -310,7 +335,8 @@ typedef char rw007_join_layout_check[(sizeof(struct rw007_join_value_s)
 struct rw007_txbuf_s
 {
   uint8_t data[RW007_DATA_HDR_LEN + RW007_SPI_MAX_DATA_LEN];
-  volatile bool busy;               /* Owned by the queue / pump */
+  uint32_t stamp;                  /* Systime at push (TX watchdog age) */
+  volatile bool busy;              /* Owned by the queue / pump */
 };
 
 /* Device state, one module (single instance in R4).  The netdev
@@ -325,6 +351,7 @@ struct rw007_dev_s
   struct work_s work;                /* HPWORK pump work */
   volatile bool pending;             /* INT event pending (ISR/pump) */
   volatile bool ready;               /* Boot done: INT events may schedule */
+  volatile bool quiesce;             /* ifdown: pump stays off, INT irq off */
   bool bifup;                        /* Interface is up */
   volatile bool assoc;               /* Module CONNECT event seen */
   uint16_t seq;                      /* Wire sequence number */
@@ -360,6 +387,7 @@ struct rw007_dev_s
   volatile uint8_t tx_head;          /* Next queued index */
   volatile uint8_t tx_tail;          /* Next free index */
   volatile uint8_t tx_count;
+  FAR struct rw007_txbuf_s *tx_inflight; /* Buffer owned by a live xfer */
 
   /* RX staging queue (design 4.5; producer pump, consumer upper thread
    * via receive, AM:251-254 shape)
@@ -389,13 +417,19 @@ struct rw007_dev_s
   uint8_t hdr_rx[16];
   uint8_t data_rx[RW007_DATA_HDR_LEN + RW007_SPI_MAX_DATA_LEN];
   volatile uint8_t rxtxbuf;          /* Stage-2 (slave_tx<<4)|slave_rx */
+  volatile bool tx_clocked;          /* Last xfer clocked the pushed M2S */
 
 #ifdef CONFIG_RW007_DEBUG
   uint32_t xfers;                    /* Exchange transactions started */
   uint32_t retries;                  /* Header-failure retries */
+  uint32_t stage1_err;               /* Whole xfers failed at stage 1 */
+  uint32_t stage2_err;               /* Whole xfers failed at stage 2 */
+  uint32_t cmd_timeouts;             /* Consecutive cmd RESP timeouts */
+  uint32_t tx_watchdogs;             /* TX watchdog firings */
   uint32_t events;                   /* INT irq events */
   uint32_t rx_frames;                /* STA_ETH frames staged */
   uint32_t rx_drops;                 /* Frames dropped (alloc/queue/ifdown) */
+  bool fault_inject;                 /* Bench fault injection armed */
 #endif
 };
 
@@ -404,8 +438,8 @@ struct rw007_dev_s
  ****************************************************************************/
 
 /* rw007_core.c: schedule the pump (tx enqueue / cmd submit paths), the
- * serialized command channel (design 4.6) and the TX staging pool
- * helpers (design 4.4, shared with transmit).
+ * serialized command channel (design 4.6), the TX staging pool helpers
+ * (design 4.4, shared with transmit) and the DEBUG counter dump.
  */
 
 void rw007_schedule(FAR struct rw007_dev_s *dev);
@@ -417,6 +451,10 @@ void rw007_tx_free(FAR struct rw007_dev_s *dev,
                    FAR struct rw007_txbuf_s *buf);
 void rw007_tx_push(FAR struct rw007_dev_s *dev,
                    FAR struct rw007_txbuf_s *buf);
+void rw007_tx_flush(FAR struct rw007_dev_s *dev);
+#ifdef CONFIG_RW007_DEBUG
+void rw007_stats_dump(FAR struct rw007_dev_s *dev);
+#endif
 
 /* rw007_netdev.c: the netdev boundary (compiled under RW007; no-op
  * bodies without CONFIG_NET so the bus+boot-path capability of R4-1
@@ -428,6 +466,7 @@ void rw007_tx_push(FAR struct rw007_dev_s *dev,
 void rw007_netdev_rx(FAR struct rw007_dev_s *dev, uint32_t dtype,
                      FAR const uint8_t *payload, uint32_t len);
 void rw007_netdev_txdone(FAR struct rw007_dev_s *dev);
+void rw007_netdev_tx_watchdog(FAR struct rw007_dev_s *priv);
 int rw007_netdev_init(FAR struct rw007_dev_s *priv);
 
 #endif /* __DRIVERS_WIRELESS_RW007_RW007_H */

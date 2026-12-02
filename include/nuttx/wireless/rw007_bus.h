@@ -116,4 +116,22 @@ struct rw007_bus_s
 
 int rw007_register(FAR struct rw007_bus_s *bus);
 
+/****************************************************************************
+ * Bench fault-injection ioctls (CONFIG_RW007_DEBUG builds only; the driver
+ * ignores them otherwise).  Both take a struct iwreq naming the interface.
+ *   RW007_IOC_INJECT - iwr->u.mode != 0: forge corrupt slave headers in the
+ *     exchange (the dead-module signature) so the driver failure paths run;
+ *     0 clears the fault.  Bench tooling: the driver never asserts a fault
+ *     on its own.
+ *   RW007_IOC_STATS - dump the exchange/cmd counters to the system log.
+ * These live in the wireless ioctl private range (SIOCIWFIRSTPRIV..LAST,
+ * wireless.h); the upper half passes unhandled commands to the lower-half
+ * ioctl (netdev_upper_ioctl fall-through).
+ ****************************************************************************/
+
+#ifdef CONFIG_RW007_DEBUG
+#define RW007_IOC_INJECT        _WLIOC(0x00f0)
+#define RW007_IOC_STATS         _WLIOC(0x00f1)
+#endif
+
 #endif /* __INCLUDE_NUTTX_WIRELESS_RW007_BUS_H */

@@ -59,6 +59,7 @@
 
 #include <nuttx/irq.h>
 #include <nuttx/arch.h>
+#include <nuttx/clock.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/mutex.h>
 #include <nuttx/semaphore.h>
@@ -212,6 +213,7 @@ void rw007_tx_free(FAR struct rw007_dev_s *dev,
   irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
 
   buf->busy = false;
+  dev->tx_inflight = NULL;
   spin_unlock_irqrestore(&dev->tx_lock, flags);
 }
 
@@ -220,6 +222,7 @@ void rw007_tx_push(FAR struct rw007_dev_s *dev,
 {
   irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
 
+  buf->stamp = (uint32_t)clock_systime_ticks();
   dev->tx_ring[dev->tx_head] = buf - &dev->tx[0];
   dev->tx_head = (dev->tx_head + 1) % RW007_TX_POOL_SIZE;
   dev->tx_count++;
@@ -234,12 +237,55 @@ static FAR struct rw007_txbuf_s *rw007_tx_pop(FAR struct rw007_dev_s *dev)
   if (dev->tx_count > 0)
     {
       buf = &dev->tx[dev->tx_ring[dev->tx_tail]];
+      dev->tx_inflight = buf;
       dev->tx_tail = (dev->tx_tail + 1) % RW007_TX_POOL_SIZE;
       dev->tx_count--;
     }
 
   spin_unlock_irqrestore(&dev->tx_lock, flags);
   return buf;
+}
+
+/* Return a popped buffer to the queue head unchanged: a failed exchange
+ * keeps its packet queued so the TX watchdog can age it out (RTT keeps
+ * send_packet on TRANSFER_DATA_ERROR too, src :767-777; PM scope: no
+ * packet retry loop of our own, the watchdog decides).
+ */
+
+static void rw007_tx_unpop(FAR struct rw007_dev_s *dev,
+                           FAR struct rw007_txbuf_s *buf)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+
+  dev->tx_inflight = NULL;
+  dev->tx_tail = (dev->tx_tail + RW007_TX_POOL_SIZE - 1) %
+                 RW007_TX_POOL_SIZE;
+  dev->tx_ring[dev->tx_tail] = buf - &dev->tx[0];
+  dev->tx_count++;
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
+}
+
+/* Free every queued staging buffer (watchdog / ifdown); the buffer held
+ * by a live xfer stays allocated - the pump releases it when done.
+ */
+
+void rw007_tx_flush(FAR struct rw007_dev_s *dev)
+{
+  irqstate_t flags = spin_lock_irqsave(&dev->tx_lock);
+  int i;
+
+  for (i = 0; i < RW007_TX_POOL_SIZE; i++)
+    {
+      if (dev->tx[i].busy && &dev->tx[i] != dev->tx_inflight)
+        {
+          dev->tx[i].busy = false;
+        }
+    }
+
+  dev->tx_head = 0;
+  dev->tx_tail = 0;
+  dev->tx_count = 0;
+  spin_unlock_irqrestore(&dev->tx_lock, flags);
 }
 
 static bool rw007_tx_pending(FAR struct rw007_dev_s *dev)
@@ -362,14 +408,55 @@ static void rw007_pump(FAR void *arg)
 {
   FAR struct rw007_dev_s *dev = (FAR struct rw007_dev_s *)arg;
   FAR struct rw007_txbuf_s *buf;
+  irqstate_t wflags;
   bool progress = false;
   bool more = false;
+  bool fail = false;
   int idle = 0;
   int len;
   int i;
 
+  if (dev->quiesce)
+    {
+      /* ifdown owns the INT pin now: stay off, do not re-enable or
+       * re-queue (design 4.7 ifdown hardening).
+       */
+
+      return;
+    }
+
   dev->bus->ops->int_disable(dev->bus);
   dev->pending = false;
+
+  /* TX watchdog (design 4.7; PM scope ruling: no module reset - log,
+   * flush the tx queue and drop the carrier; the operator restores the
+   * link).  The oldest queued buffer's age proves the pump cannot drain.
+   */
+
+  buf = NULL;
+  wflags = spin_lock_irqsave(&dev->tx_lock);
+  if (dev->tx_count > 0)
+    {
+      buf = &dev->tx[dev->tx_ring[dev->tx_tail]];
+    }
+
+  spin_unlock_irqrestore(&dev->tx_lock, wflags);
+
+  if (buf != NULL &&
+      TICK2MSEC((uint32_t)clock_systime_ticks() - buf->stamp) >
+      RW007_TX_WATCHDOG_MS)
+    {
+#ifdef CONFIG_RW007_DEBUG
+      dev->tx_watchdogs++;
+#endif
+      syslog(LOG_ERR,
+             "rw007: tx watchdog: staging buffer %lu ms old,"
+             " flushing tx queue, carrier off\n",
+             (unsigned long)TICK2MSEC((uint32_t)clock_systime_ticks() -
+                                      buf->stamp));
+      rw007_tx_flush(dev);
+      rw007_netdev_tx_watchdog(dev);
+    }
 
   for (i = 0; i < RW007_PUMP_MAX_XFER; i++)
     {
@@ -381,16 +468,52 @@ static void rw007_pump(FAR void *arg)
                        pushed ? buf->data[0] | (buf->data[1] << 8) : 0);
       if (len < 0)
         {
+          /* Exchange failed after the in-transaction retries: keep the
+           * packet queued and re-check after a watchdog poll interval
+           * (the buffer ages; the watchdog drops the link at 5 s).
+           */
+
           if (pushed)
             {
-              rw007_tx_free(dev, buf);
+              rw007_tx_unpop(dev, buf);
             }
 
+#ifdef CONFIG_RW007_DEBUG
+          if (pushed)
+            {
+              syslog(LOG_DEBUG,
+                     "rw007: xfer failed: tx_count %u age %lu ms\n",
+                     dev->tx_count,
+                     (unsigned long)
+                     TICK2MSEC((uint32_t)clock_systime_ticks() -
+                               buf->stamp));
+            }
+#endif
+
+          fail = true;
           break;
         }
 
+      /* Route the S2M data of this exchange BEFORE deciding on the
+       * pushed packet: a held frame must not swallow the CB events and
+       * RX frames served in the same phase (design 4.5).
+       */
+
+      rw007_rx_dispatch(dev, len);
+
       if (pushed)
         {
+          if (!dev->tx_clocked)
+            {
+              /* Frame not clocked (no SRDY): back to the queue head;
+               * it ages and the TX watchdog decides (design 4.7).
+               */
+
+              rw007_tx_unpop(dev, buf);
+              fail = true;
+              break;
+            }
+
           /* Drained one packet: release the staging buffer and tell the
            * upper half to feed the next (design 4.4.3, NU:369-378).
            */
@@ -406,8 +529,6 @@ static void rw007_pump(FAR void *arg)
           idle = 0;
           progress = true;
         }
-
-      rw007_rx_dispatch(dev, len);
 
       if (pushed)
         {
@@ -462,7 +583,27 @@ static void rw007_pump(FAR void *arg)
         }
     }
 
-  dev->bus->ops->int_enable(dev->bus);
+  if (!dev->quiesce)
+    {
+      dev->bus->ops->int_enable(dev->bus);
+    }
+
+  if (fail)
+    {
+      /* Re-check only while packets stay queued: the poll interval is
+       * what lets the TX watchdog age them out (held or failing
+       * exchanges).  With nothing queued the pump goes dormant until
+       * the next INT event or command.
+       */
+
+      if (!dev->quiesce && rw007_tx_pending(dev))
+        {
+          work_queue(HPWORK, &dev->work, rw007_pump, dev,
+                     MSEC2TICK(RW007_WATCHDOG_POLL_MS));
+        }
+
+      return;
+    }
 
   if (i >= RW007_PUMP_MAX_XFER && progress)
     {
@@ -475,6 +616,17 @@ static void rw007_pump(FAR void *arg)
        */
 
       work_queue(HPWORK, &dev->work, rw007_pump, dev, MSEC2TICK(20));
+    }
+  else if (i >= RW007_PUMP_MAX_XFER && rw007_tx_pending(dev) &&
+           !dev->quiesce)
+    {
+      /* Budget exhausted on held/failed frames with no progress: keep
+       * the pump alive at the watchdog poll cadence so the frames age
+       * and the TX watchdog can fire (design 4.7 frame timeout).
+       */
+
+      work_queue(HPWORK, &dev->work, rw007_pump, dev,
+                 MSEC2TICK(RW007_WATCHDOG_POLL_MS));
     }
 }
 
@@ -550,6 +702,18 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
           return -EIO;
         }
 
+#ifdef CONFIG_RW007_DEBUG
+      /* Bench fault injection: forge the dead-module signature (corrupt
+       * stage-1 slave header) so the failure paths run for real.  The
+       * driver never arms this flag on its own.
+       */
+
+      if (dev->fault_inject)
+        {
+          resp->magic1 = 0;
+        }
+#endif
+
       /* Stage-1 slave status: magics + slave-cmd type (RTT :397).  Under
        * the CS-edge serve rule the entry buffer is the default SLAVE_CMD
        * header (or a valid leftover with SLAVE_CMD type).
@@ -559,7 +723,10 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
           resp->magic2 != RW007_SLAVE_MAGIC2 ||
           (resp->typeflag >> 4) != RW007_TYPE_SLAVE_CMD)
         {
-          syslog(LOG_INFO,
+#ifdef CONFIG_RW007_DEBUG
+          dev->stage1_err++;
+#endif
+          syslog(LOG_DEBUG,
                  "rw007: attempt %d: bad stage-1 slave header"
                  " (type %u)\n",
                  attempt, resp->typeflag >> 4);
@@ -598,7 +765,10 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
           resp->seq != seq ||
           (resp->typeflag >> 4) != RW007_TYPE_SLAVE_DATA)
         {
-          syslog(LOG_INFO,
+#ifdef CONFIG_RW007_DEBUG
+          dev->stage2_err++;
+#endif
+          syslog(LOG_DEBUG,
                  "rw007: attempt %d: bad stage-2 slave header"
                  " (seq %u type %u)\n",
                  attempt, resp->seq, resp->typeflag >> 4);
@@ -618,13 +788,13 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
       m2s_go = srdy && txbuf != NULL;
       if (txbuf != NULL && !m2s_go)
         {
-          /* RTT semantics: the slave did not advertise SRDY, the packet is
-           * not clocked and the caller frees it (spi_wifi_data_thread_entry
-           * frees on TRANSFER_DATA_SUCCESS regardless of SRDY).  Log it:
-           * drops here correlate with module-busy phases (R4-3 TX checks).
+          /* Design 4.7 frame timeout: the slave did not advertise SRDY,
+           * the frame cannot be clocked now.  Keep it queued (RTT retries
+           * the packet too, src :767-777) so it ages under the TX
+           * watchdog instead of being silently dropped.
            */
 
-          syslog(LOG_INFO, "rw007: slave not ready, M2S held\n");
+          syslog(LOG_DEBUG, "rw007: slave not ready, M2S held\n");
         }
 
       xfer = m2s_go ? m2s : 0;
@@ -652,7 +822,15 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
           if (ret < 0)
             {
               syslog(LOG_ERR, "rw007: data exchange failed: %d\n", ret);
-              return -EIO;
+
+              /* The data phase is inside the whole-transaction retry
+               * too (RTT retries the full transaction on any error,
+               * src :524-543): close the held envelope and restart.
+               */
+
+              bus->ops->exchange(bus, NULL, NULL, 0,
+                                 RW007_BUS_CS_RELEASE);
+              continue;
             }
         }
       else
@@ -662,6 +840,7 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
           bus->ops->exchange(bus, NULL, NULL, 0, RW007_BUS_CS_RELEASE);
         }
 
+      dev->tx_clocked = m2s_go;
       return (int)xfer;
     }
 
@@ -774,6 +953,22 @@ int rw007_cmd(FAR struct rw007_dev_s *dev, uint8_t cmd,
   ret = nxsem_timedwait(&dev->respsem, &ts);
   dev->cmd_waiting = false;
 
+#ifdef CONFIG_RW007_DEBUG
+  /* Consecutive cmd timeout counter: reset on any answered command
+   * (design 4.7 cmd-level hardening; visibility only, no automatic
+   * action per the PM scope ruling).
+   */
+
+  if (ret >= 0)
+    {
+      dev->cmd_timeouts = 0;
+    }
+  else
+    {
+      dev->cmd_timeouts++;
+    }
+#endif
+
   if (ret >= 0)
     {
       if (dev->cmd_result != 0)
@@ -880,14 +1075,37 @@ static int rw007_boot(FAR struct rw007_dev_s *dev)
     }
 
 #ifdef CONFIG_RW007_DEBUG
-  syslog(LOG_INFO, "rw007: xfers %u retries %u INT events %u\n",
-         (unsigned int)dev->xfers, (unsigned int)dev->retries,
-         (unsigned int)dev->events);
+  rw007_stats_dump(dev);
 #endif
 
   syslog(LOG_INFO, "rw007: boot complete\n");
   return OK;
 }
+
+#ifdef CONFIG_RW007_DEBUG
+/****************************************************************************
+ * Name: rw007_stats_dump
+ *
+ * Description:
+ *   Log the WLAN_DEV_MONITOR-style counters (RTT packet struct src :41-49
+ *   + rw007_dump src :1310-1346 shape): exchange totals, header-failure
+ *   retries/splits, consecutive cmd timeouts, TX watchdog firings.
+ *
+ ****************************************************************************/
+
+void rw007_stats_dump(FAR struct rw007_dev_s *dev)
+{
+  syslog(LOG_INFO,
+         "rw007: stats: xfers %u retries %u stage1_err %u stage2_err %u"
+         " cmd_timeouts %u tx_watchdogs %u INT events %u"
+         " rx_frames %u rx_drops %u\n",
+         (unsigned int)dev->xfers, (unsigned int)dev->retries,
+         (unsigned int)dev->stage1_err, (unsigned int)dev->stage2_err,
+         (unsigned int)dev->cmd_timeouts,
+         (unsigned int)dev->tx_watchdogs, (unsigned int)dev->events,
+         (unsigned int)dev->rx_frames, (unsigned int)dev->rx_drops);
+}
+#endif
 
 /****************************************************************************
  * Public Functions

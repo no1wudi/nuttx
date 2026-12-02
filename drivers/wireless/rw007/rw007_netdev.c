@@ -74,6 +74,13 @@ static int rw007_transmit(FAR struct netdev_lowerhalf_s *dev,
                           FAR netpkt_t *pkt);
 static FAR netpkt_t *rw007_receive(FAR struct netdev_lowerhalf_s *dev);
 
+#ifdef CONFIG_NETDEV_IOCTL
+#ifdef CONFIG_RW007_DEBUG
+static int rw007_ioctl(FAR struct netdev_lowerhalf_s *dev, int cmd,
+                       unsigned long arg);
+#endif
+#endif
+
 #ifdef CONFIG_NETDEV_WIRELESS_HANDLER
 static int rw007_connect(FAR struct netdev_lowerhalf_s *dev);
 static int rw007_disconnect(FAR struct netdev_lowerhalf_s *dev);
@@ -105,6 +112,12 @@ static const struct netdev_ops_s g_rw007_netdev_ops =
   .ifdown   = rw007_ifdown,
   .transmit = rw007_transmit,
   .receive  = rw007_receive,
+
+#ifdef CONFIG_NETDEV_IOCTL
+#ifdef CONFIG_RW007_DEBUG
+  .ioctl    = rw007_ioctl,
+#endif
+#endif
 };
 
 #ifdef CONFIG_NETDEV_WIRELESS_HANDLER
@@ -236,6 +249,7 @@ static bool rw007_wait_assoc(FAR struct rw007_dev_s *priv, uint32_t ms)
 static int rw007_join(FAR struct rw007_dev_s *priv,
                       FAR const char *ssid, size_t ssidlen,
                       FAR const char *passwd, size_t passlen,
+                      uint32_t security, FAR const uint8_t *bssid,
                       int16_t channel)
 {
   struct rw007_join_value_s join;
@@ -251,16 +265,153 @@ static int rw007_join(FAR struct rw007_dev_s *priv,
     }
 
   memset(&join, 0, sizeof(join));
-  join.info.security = passlen > 0 ? RW007_SECURITY_WPA2_AES_PSK :
-                                    RW007_SECURITY_OPEN;
+
+  /* Q-5: never pass SECURITY_UNKNOWN (0xffffffff, rt-thread-dev_wlan.h
+   * :133-134 "Do not pass this to the join function"); derive the
+   * official default from the key length instead.
+   */
+
+  if (security == RW007_SECURITY_UNKNOWN)
+    {
+      security = passlen > 0 ? RW007_SECURITY_WPA2_AES_PSK :
+                              RW007_SECURITY_OPEN;
+    }
+
+  join.info.security = security;
   join.info.band = 1;              /* RT_802_11_BAND_2_4GHZ (:140) */
   join.info.channel = channel;
   join.info.ssid_len = ssidlen;
   memcpy(join.info.ssid_val, ssid, ssidlen);
+  if (bssid != NULL)
+    {
+      memcpy(join.info.bssid, bssid, sizeof(join.info.bssid));
+    }
+
   memcpy(join.passwd, passwd, passlen);
+
+  syslog(LOG_INFO,
+         "rw007: join \"%s\" ch %d sec 0x%08x bssid "
+         "%02x:%02x:%02x:%02x:%02x:%02x\n",
+         ssid, channel, (unsigned int)security, bssid != NULL ? bssid[0] : 0,
+         bssid != NULL ? bssid[1] : 0, bssid != NULL ? bssid[2] : 0,
+         bssid != NULL ? bssid[3] : 0, bssid != NULL ? bssid[4] : 0,
+         bssid != NULL ? bssid[5] : 0);
 
   return rw007_cmd(priv, RW007_CMD_JOIN, (FAR uint8_t *)&join,
                    sizeof(join), NULL, 0);
+}
+
+/****************************************************************************
+ * Name: rw007_scan_wait
+ *
+ * Description:
+ *   Reset the scan cache, send CMD_SCAN and wait bounded for SCAN_DONE
+ *   (RTT wlan_scan src:972-975; the module scans ~2 s, R4-4 evidence).
+ *
+ * Returned Value:
+ *   OK (SCAN_DONE seen) or -ETIMEDOUT.
+ *
+ ****************************************************************************/
+
+static int rw007_scan_wait(FAR struct rw007_dev_s *priv)
+{
+  irqstate_t flags;
+  uint32_t t;
+  int ret;
+
+  flags = spin_lock_irqsave(&priv->scan_lock);
+  priv->scan_count = 0;
+  priv->scan_done = false;
+  priv->scanning = true;
+  spin_unlock_irqrestore(&priv->scan_lock, flags);
+
+  ret = rw007_cmd(priv, RW007_CMD_SCAN, NULL, 0, NULL, 0);
+  if (ret != OK)
+    {
+      flags = spin_lock_irqsave(&priv->scan_lock);
+      priv->scanning = false;
+      spin_unlock_irqrestore(&priv->scan_lock, flags);
+      return ret;
+    }
+
+  for (t = 0; t < RW007_SCAN_WAIT_MS && !priv->scan_done;
+       t += RW007_ASSOC_POLL_MS)
+    {
+      nxsched_usleep(RW007_ASSOC_POLL_MS * 1000);
+    }
+
+  return priv->scan_done ? OK : -ETIMEDOUT;
+}
+
+/****************************************************************************
+ * Name: rw007_scan_join
+ *
+ * Description:
+ *   Official-aligned association path (PM directive, Q-9): scan first,
+ *   then JOIN with the scanned parameters - real bssid, real channel and
+ *   the scanned security enum - instead of zero/broadcast values left to
+ *   module-internal SSID resolution (official rt_wlan flows always join
+ *   from scan results).  One rescan attempt maximum; a missing AP fails
+ *   the join cleanly and the carrier stays off.
+ *
+ * Returned Value:
+ *   OK (JOIN accepted) or a negated errno (-ENOENT: SSID not in scan,
+ *   -ETIMEDOUT: scan never completed, or the CMD error).
+ *
+ ****************************************************************************/
+
+static int rw007_scan_join(FAR struct rw007_dev_s *priv,
+                           FAR const char *ssid, size_t ssidlen,
+                           FAR const char *passwd, size_t passlen)
+{
+  FAR struct rw007_wlan_info_s *ap = NULL;
+  irqstate_t flags;
+  int attempt;
+  int i;
+  int ret;
+
+  for (attempt = 0; attempt < 2 && ap == NULL; attempt++)
+    {
+      ret = rw007_scan_wait(priv);
+      if (ret != OK)
+        {
+          syslog(LOG_INFO, "rw007: scan attempt %d failed: %d\n",
+                 attempt, ret);
+          continue;
+        }
+
+      flags = spin_lock_irqsave(&priv->scan_lock);
+      for (i = 0; i < priv->scan_count; i++)
+        {
+          FAR struct rw007_wlan_info_s *cand = &priv->scan[i];
+
+          if (cand->ssid_len == ssidlen &&
+              memcmp(cand->ssid_val, ssid, ssidlen) == 0)
+            {
+              ap = cand;
+              break;
+            }
+        }
+
+      spin_unlock_irqrestore(&priv->scan_lock, flags);
+
+      if (ap == NULL)
+        {
+          syslog(LOG_INFO, "rw007: scan: ssid \"%s\" not found\n", ssid);
+        }
+    }
+
+  if (ap == NULL)
+    {
+      syslog(LOG_ERR, "rw007: join \"%s\": no AP in scan, carrier off\n",
+             ssid);
+      return -ENOENT;
+    }
+
+  syslog(LOG_INFO, "rw007: scan: target rssi %d\n", ap->rssi);
+
+  return rw007_join(priv, ssid, ssidlen, passwd, passlen, ap->security,
+                    ap->bssid, ap->channel);
 }
 
 /****************************************************************************
@@ -331,6 +482,13 @@ static int rw007_ifup(FAR struct netdev_lowerhalf_s *dev)
   uint8_t mac[IFHWADDRLEN];
   int ret;
 
+  /* Leave the ifdown quiesce state first: the pump and the INT irq
+   * serve the commands below (design 4.7 ifdown hardening).
+   */
+
+  priv->quiesce = false;
+  priv->bus->ops->int_enable(priv->bus);
+
   ret = rw007_cmd(priv, RW007_CMD_MAC_GET, NULL, 0, mac, sizeof(mac));
   if (ret != OK)
     {
@@ -345,53 +503,68 @@ static int rw007_ifup(FAR struct netdev_lowerhalf_s *dev)
 
   priv->bifup = true;
 
-  /* Static join fallback (RW007_SSID slice): skipped when the module is
-   * already associated (ifdown/ifup cycle).  Best effort, see above.
+  /* Static join fallback (RW007_SSID slice): also fires when the
+   * carrier is down with the module still associated (e.g. after a TX
+   * watchdog drop): DISCONNECT first so the re-JOIN emits a fresh
+   * CONNECT event and the carrier returns (R4-4 finding: a same-SSID
+   * JOIN over a live link is accepted but never re-emits CONNECT).
+   * Best effort, see above.
    */
 
 #ifdef CONFIG_RW007_SSID
-  if (!priv->assoc && CONFIG_RW007_SSID[0] != '\0')
+  if (!priv->assoc || !IFF_IS_RUNNING(dev->netdev.d_flags))
     {
       size_t ssidlen = strlen(CONFIG_RW007_SSID);
       size_t passlen = strlen(CONFIG_RW007_PASSKEY);
       int32_t pslvl;
 
-      if (rw007_cmd(priv, RW007_CMD_GET_PWR_SAVE, NULL, 0,
-                    (FAR uint8_t *)&pslvl, sizeof(pslvl)) == OK)
+      if (priv->assoc)
         {
-          syslog(LOG_INFO, "rw007: powersave level: %d\n", (int)pslvl);
+          ret = rw007_cmd(priv, RW007_CMD_DISCONNECT, NULL, 0, NULL, 0);
+          syslog(LOG_INFO, "rw007: disconnect before re-join: %d\n", ret);
+          priv->assoc = false;
         }
 
-      if (rw007_join(priv, CONFIG_RW007_SSID, ssidlen,
-                     CONFIG_RW007_PASSKEY, passlen, 0) == OK)
+      if (CONFIG_RW007_SSID[0] != '\0')
         {
-          syslog(LOG_INFO, "rw007: join \"%s\": accepted\n",
-                 CONFIG_RW007_SSID);
-
-          /* Q-9 evidence line: disable power save after the join (R4-3
-           * finding: the knob is not the churn cause but the level is
-           * logged for the record).
-           */
-
-          pslvl = 0;
-          if (rw007_cmd(priv, RW007_CMD_SET_PWR_SAVE,
-                        (FAR uint8_t *)&pslvl, sizeof(pslvl), NULL, 0) == OK)
-            {
-              syslog(LOG_INFO, "rw007: powersave disabled\n");
-            }
-
-          if (rw007_wait_assoc(priv, RW007_ASSOC_WAIT_MS) &&
-              rw007_cmd(priv, RW007_CMD_GET_RSSI, NULL, 0,
+          if (rw007_cmd(priv, RW007_CMD_GET_PWR_SAVE, NULL, 0,
                         (FAR uint8_t *)&pslvl, sizeof(pslvl)) == OK)
             {
-              syslog(LOG_INFO, "rw007: rssi: %d dBm\n", (int)pslvl);
+              syslog(LOG_INFO, "rw007: powersave level: %d\n", (int)pslvl);
             }
-        }
-      else
-        {
-          syslog(LOG_INFO,
-                 "rw007: join \"%s\": failed (wapi can join)\n",
-                 CONFIG_RW007_SSID);
+
+          if (rw007_scan_join(priv, CONFIG_RW007_SSID, ssidlen,
+                              CONFIG_RW007_PASSKEY, passlen) == OK)
+            {
+              syslog(LOG_INFO, "rw007: join \"%s\": accepted\n",
+                     CONFIG_RW007_SSID);
+
+              /* Q-9 evidence line: disable power save after the join
+               * (R4-3 finding: the knob is not the churn cause but the
+               * level is logged for the record).
+               */
+
+              pslvl = 0;
+              if (rw007_cmd(priv, RW007_CMD_SET_PWR_SAVE,
+                            (FAR uint8_t *)&pslvl, sizeof(pslvl),
+                            NULL, 0) == OK)
+                {
+                  syslog(LOG_INFO, "rw007: powersave disabled\n");
+                }
+
+              if (rw007_wait_assoc(priv, RW007_ASSOC_WAIT_MS) &&
+                  rw007_cmd(priv, RW007_CMD_GET_RSSI, NULL, 0,
+                            (FAR uint8_t *)&pslvl, sizeof(pslvl)) == OK)
+                {
+                  syslog(LOG_INFO, "rw007: rssi: %d dBm\n", (int)pslvl);
+                }
+            }
+          else
+            {
+              syslog(LOG_INFO,
+                     "rw007: join \"%s\": failed (wapi can join)\n",
+                     CONFIG_RW007_SSID);
+            }
         }
     }
 #endif
@@ -403,9 +576,11 @@ static int rw007_ifup(FAR struct netdev_lowerhalf_s *dev)
  * Name: rw007_ifdown
  *
  * Description:
- *   netdev_ops_s::ifdown: flush the RX and TX queues, drop the carrier
- *   and quiesce (design 4.7 ifdown; AM:356-360 flush + carrier_off
- *   shape).
+ *   netdev_ops_s::ifdown, design 4.7 ifdown hardening: quiesce the pump
+ *   and gate the INT irq off FIRST so no new work arrives, then flush
+ *   the RX and TX queues (a pump run already in flight keeps its staging
+ *   buffer - rw007_tx_flush skips it; the pump releases it and stays
+ *   quiesced), drop the carrier (AM:356-360 shape).
  *
  ****************************************************************************/
 
@@ -413,9 +588,10 @@ static int rw007_ifdown(FAR struct netdev_lowerhalf_s *dev)
 {
   FAR struct rw007_dev_s *priv = (FAR struct rw007_dev_s *)dev;
   irqstate_t flags;
-  int i;
 
   priv->bifup = false;
+  priv->quiesce = true;
+  priv->bus->ops->int_disable(priv->bus);
 
   /* Drop staged RX frames so their IOBs are not leaked across an
    * ifdown/ifup cycle (AM:356-360).
@@ -425,20 +601,7 @@ static int rw007_ifdown(FAR struct netdev_lowerhalf_s *dev)
   netpkt_free_queue(&priv->rxq);
   spin_unlock_irqrestore(&priv->rx_lock, flags);
 
-  /* Release queued TX staging buffers; a pump run in flight drains
-   * nothing further (full ifdown hardening is the R4-5 rung).
-   */
-
-  flags = spin_lock_irqsave(&priv->tx_lock);
-  for (i = 0; i < RW007_TX_POOL_SIZE; i++)
-    {
-      priv->tx[i].busy = false;
-    }
-
-  priv->tx_head = 0;
-  priv->tx_tail = 0;
-  priv->tx_count = 0;
-  spin_unlock_irqrestore(&priv->tx_lock, flags);
+  rw007_tx_flush(priv);
 
   netdev_lower_carrier_off(dev);
   return OK;
@@ -714,9 +877,13 @@ static int rw007_connect(FAR struct netdev_lowerhalf_s *dev)
 
   priv->assoc = false;
 
-  ret = rw007_join(priv, (FAR const char *)priv->ssid, priv->ssid_len,
-                   (FAR const char *)priv->passwd, priv->passwd_len,
-                   priv->channel);
+  /* Official-aligned join: scan first, then JOIN from the scan result
+   * (PM directive, Q-9).  The SIOCSIWFREQ channel override stays as a
+   * manual escape hatch when the user pinned one.
+   */
+
+  ret = rw007_scan_join(priv, (FAR const char *)priv->ssid, priv->ssid_len,
+                        (FAR const char *)priv->passwd, priv->passwd_len);
   if (ret != OK)
     {
       syslog(LOG_ERR, "rw007: join \"%s\": failed: %d\n",
@@ -1219,6 +1386,73 @@ void rw007_netdev_txdone(FAR struct rw007_dev_s *dev)
   UNUSED(dev);
 #endif
 }
+
+/****************************************************************************
+ * Name: rw007_netdev_tx_watchdog
+ *
+ * Description:
+ *   TX watchdog action (design 4.7; PM scope ruling: detect + go down,
+ *   never reset the module): log the counters and drop the carrier so
+ *   the dead link is visible; the operator restores it (ifup / wapi).
+ *   Called from the pump after it flushed the tx queue.
+ *
+ ****************************************************************************/
+
+void rw007_netdev_tx_watchdog(FAR struct rw007_dev_s *priv)
+{
+#ifdef CONFIG_NET
+#ifdef CONFIG_RW007_DEBUG
+  rw007_stats_dump(priv);
+#endif
+
+  if (priv->bifup)
+    {
+      netdev_lower_carrier_off(&priv->netdev);
+    }
+#else
+  UNUSED(priv);
+#endif
+}
+
+#ifdef CONFIG_NET
+#ifdef CONFIG_NETDEV_IOCTL
+#ifdef CONFIG_RW007_DEBUG
+/****************************************************************************
+ * Name: rw007_ioctl
+ *
+ * Description:
+ *   Bench fault-injection ioctls (RW007_IOC_INJECT / RW007_IOC_STATS in
+ *   rw007_bus.h).  INJECT arms/clears the corrupt-stage-1-header fault so
+ *   the exchange failure paths can be exercised on real hardware; STATS
+ *   dumps the counters.  The driver never arms the fault on its own.
+ *
+ ****************************************************************************/
+
+static int rw007_ioctl(FAR struct netdev_lowerhalf_s *dev, int cmd,
+                       unsigned long arg)
+{
+  FAR struct rw007_dev_s *priv = (FAR struct rw007_dev_s *)dev;
+  FAR struct iwreq *iwr = (FAR struct iwreq *)(uintptr_t)arg;
+
+  if (cmd == RW007_IOC_INJECT)
+    {
+      priv->fault_inject = iwr != NULL && iwr->u.mode != 0;
+      syslog(LOG_INFO, "rw007: fault injection %s\n",
+             priv->fault_inject ? "ARMED" : "cleared");
+      return OK;
+    }
+
+  if (cmd == RW007_IOC_STATS)
+    {
+      rw007_stats_dump(priv);
+      return OK;
+    }
+
+  return -ENOTTY;
+}
+#endif
+#endif
+#endif
 
 /****************************************************************************
  * Name: rw007_netdev_init
