@@ -53,6 +53,7 @@
 #include <nuttx/net/netdev.h>
 #include <nuttx/net/netdev_lowerhalf.h>
 #include <nuttx/debug.h>
+#include <nuttx/sched.h>
 #include <syslog.h>
 
 #include "rw007.h"
@@ -122,10 +123,10 @@ static int rw007_ifup(FAR struct netdev_lowerhalf_s *dev)
 
   priv->bifup = true;
 
-  /* Static join slice: empty SSID disables it (control plane is R4-4).
-   * Value layout per struct rw007_join_value_s (rt_wlan_info + passwd);
-   * channel 0 + zero bssid = module resolves by SSID (RTT passes the
-   * scan-resolved channel, unavailable in this slice).
+  /* Q-9 (R4-3 entry condition): the module cycles association every 10-20 s
+   * (CONNECT_FAIL bursts -> DISCONNECT -> CONNECT, R4-2 hardware log).
+   * Prime suspect is module power save.  Log the level, join, then disable
+   * power save immediately after the JOIN is accepted and watch the events.
    */
 
 #ifdef CONFIG_RW007_SSID
@@ -133,6 +134,14 @@ static int rw007_ifup(FAR struct netdev_lowerhalf_s *dev)
     {
       size_t ssidlen = strlen(CONFIG_RW007_SSID);
       size_t passlen = strlen(CONFIG_RW007_PASSKEY);
+      int32_t pslvl;
+      int t;
+
+      if (rw007_cmd(priv, RW007_CMD_GET_PWR_SAVE, NULL, 0,
+                    (FAR uint8_t *)&pslvl, sizeof(pslvl)) == OK)
+        {
+          syslog(LOG_INFO, "rw007: powersave level: %d\n", (int)pslvl);
+        }
 
       if (ssidlen > sizeof(join.ssid_val) - 1)
         {
@@ -157,6 +166,34 @@ static int rw007_ifup(FAR struct netdev_lowerhalf_s *dev)
              "rw007: join \"%s\": %s\n",
              CONFIG_RW007_SSID,
              ret == OK ? "accepted" : "failed");
+
+      if (ret == OK)
+        {
+          pslvl = 0;
+          if (rw007_cmd(priv, RW007_CMD_SET_PWR_SAVE,
+                        (FAR uint8_t *)&pslvl, sizeof(pslvl), NULL, 0) == OK)
+            {
+              syslog(LOG_INFO, "rw007: powersave disabled\n");
+            }
+
+          /* Bounded wait for the CONNECT event so the RSSI read lands on a
+           * live association (assoc is set by the CB dispatch).  Sleep, do
+           * not busy-wait: the HPWORK pump outranks nothing here and must
+           * run to deliver the CONNECT event.
+           */
+
+          for (t = 0; t < 120 && !priv->assoc; t++)
+            {
+              nxsched_usleep(250 * 1000);
+            }
+
+          if (priv->assoc &&
+              rw007_cmd(priv, RW007_CMD_GET_RSSI, NULL, 0,
+                        (FAR uint8_t *)&pslvl, sizeof(pslvl)) == OK)
+            {
+              syslog(LOG_INFO, "rw007: rssi: %d dBm\n", (int)pslvl);
+            }
+        }
     }
 #endif
 
@@ -383,6 +420,7 @@ static void rw007_cb_dispatch(FAR struct rw007_dev_s *priv,
 
   if (event == RW007_CB_CONNECT)
     {
+      priv->assoc = true;
       syslog(LOG_INFO, "rw007: connected\n");
       if (priv->bifup)
         {
@@ -391,7 +429,25 @@ static void rw007_cb_dispatch(FAR struct rw007_dev_s *priv,
     }
   else if (event == RW007_CB_DISCONNECT || event == RW007_CB_CONNECT_FAIL)
     {
-      syslog(LOG_INFO, "rw007: disconnected (%u)\n", event);
+      /* Q-9 evidence: the CB carries the rw007_resp layout {cmd, len,
+       * result, value}; log result + value head so the cycling reason is
+       * visible in the event log (R4-3).
+       */
+
+      priv->assoc = false;
+      if (len >= 12)
+        {
+          syslog(LOG_INFO, "rw007: event %u: result %d\n", event,
+                 (int)((uint32_t)payload[8] |
+                       ((uint32_t)payload[9] << 8) |
+                       ((uint32_t)payload[10] << 16) |
+                       ((uint32_t)payload[11] << 24)));
+        }
+      else
+        {
+          syslog(LOG_INFO, "rw007: event %u: no detail\n", event);
+        }
+
       netdev_lower_carrier_off(&priv->netdev);
     }
   else if (event != RW007_CB_SCAN_REPORT && event != RW007_CB_SCAN_DONE)

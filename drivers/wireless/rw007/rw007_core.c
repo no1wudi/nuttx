@@ -616,6 +616,17 @@ static int rw007_xfer(FAR struct rw007_dev_s *dev, FAR uint8_t *txbuf,
 
       srdy = (resp->typeflag & RW007_SLAVE_FLAG_SRDY) != 0;
       m2s_go = srdy && txbuf != NULL;
+      if (txbuf != NULL && !m2s_go)
+        {
+          /* RTT semantics: the slave did not advertise SRDY, the packet is
+           * not clocked and the caller frees it (spi_wifi_data_thread_entry
+           * frees on TRANSFER_DATA_SUCCESS regardless of SRDY).  Log it:
+           * drops here correlate with module-busy phases (R4-3 TX checks).
+           */
+
+          syslog(LOG_INFO, "rw007: slave not ready, M2S held\n");
+        }
+
       xfer = m2s_go ? m2s : 0;
       if (resp->s2m_len > xfer)
         {

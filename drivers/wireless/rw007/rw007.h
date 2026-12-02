@@ -211,6 +211,9 @@ struct rw007_data_hdr_s
 #define RW007_CMD_GET_VSR          0x05  /* hardware-verified firmware version */
 #define RW007_CMD_JOIN             0x07  /* RTT inc :244-253; RTT wlan_join
                                           * src :976-988 */
+#define RW007_CMD_GET_RSSI         0x0d  /* RTT wlan_get_rssi src :1037-1043 */
+#define RW007_CMD_SET_PWR_SAVE     0x0e  /* RTT wlan_set_powersave src :1036-1039 */
+#define RW007_CMD_GET_PWR_SAVE     0x0f  /* RTT wlan_get_powersave src :1041-1045 */
 
 /* Security value for the static join (RW007_SSID slice): WPA2/WPA3 PSK
  * AES.  RTT rt_wlan_security_t SECURITY_WPA2_AES_PSK =
@@ -281,6 +284,7 @@ struct rw007_dev_s
   volatile bool pending;             /* INT event pending (ISR/pump) */
   volatile bool ready;               /* Boot done: INT events may schedule */
   bool bifup;                        /* Interface is up */
+  volatile bool assoc;               /* Module CONNECT event seen */
   uint16_t seq;                      /* Wire sequence number */
 
   /* TX staging pool + FIFO of queued pool indices (design 4.4; guard:
