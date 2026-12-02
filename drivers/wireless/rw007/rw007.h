@@ -137,16 +137,13 @@ struct rw007_cmd_pkt_s
   uint8_t value[1];                /* value[vlen] follows the header */
 };
 
-/* JOIN value = rw007_ap_info_value (RTT inc :164-168): rt_wlan_info +
- * passwd[32].  rt_wlan_info layout (rt-thread-dev_wlan.h:416-433; enums
- * are 4-byte ints on the RT-Thread ARM target): security@0 band@4
- * datarate@8 channel@12 rssi@14 ssid{len,val[33]}@16 bssid[6]@50
- * hidden@56; passwd[RT_WLAN_PASSWORD_MAX_LENGTH=32]@60 (inc :167,
- * :101); total 92 bytes.  RT_WLAN_SSID_MAX_LENGTH = 32 (:93),
- * RT_802_11_BAND_2_4GHZ = 1 (:140).
+/* rt_wlan_info (rt-thread-dev_wlan.h:416-433; enums are 4-byte ints on
+ * the RT-Thread ARM target): security@0 band@4 datarate@8 channel@12
+ * rssi@14 ssid{len,val[33]}@16 bssid[6]@50 hidden@56, tail pads to 4.
+ * It is both the SCAN_REPORT value and the head of the JOIN value.
  */
 
-struct rw007_join_value_s
+struct rw007_wlan_info_s
 {
   uint32_t security;
   uint32_t band;
@@ -158,6 +155,17 @@ struct rw007_join_value_s
   uint8_t bssid[6];
   uint8_t hidden;
   uint8_t info_pad[3];             /* rt_wlan_info tail pad (align 4) */
+};
+
+/* JOIN value = rw007_ap_info_value (RTT inc :164-168): rt_wlan_info +
+ * passwd[RT_WLAN_PASSWORD_MAX_LENGTH=32] (inc :101) at offset 60; total
+ * 92 bytes.  RT_WLAN_SSID_MAX_LENGTH = 32 (:93),
+ * RT_802_11_BAND_2_4GHZ = 1 (:140).
+ */
+
+struct rw007_join_value_s
+{
+  struct rw007_wlan_info_s info;
   uint8_t passwd[32];
 };
 
@@ -208,26 +216,56 @@ struct rw007_data_hdr_s
 #define RW007_CMD_INIT             0x00  /* RTT src :957-964 */
 #define RW007_CMD_SET_MODE         0x01  /* RTT src :967-969 */
 #define RW007_CMD_MAC_GET          0x02
-#define RW007_CMD_GET_VSR          0x05  /* hardware-verified firmware version */
+#define RW007_CMD_GET_VSR          0x05  /* hardware-verified fw version */
+#define RW007_CMD_SCAN             0x06  /* RTT wlan_scan src :972-975 */
 #define RW007_CMD_JOIN             0x07  /* RTT inc :244-253; RTT wlan_join
                                           * src :976-988 */
+#define RW007_CMD_DISCONNECT       0x09  /* RTT wlan_disconnect
+                                          * src :1008-1011 */
 #define RW007_CMD_GET_RSSI         0x0d  /* RTT wlan_get_rssi src :1037-1043 */
-#define RW007_CMD_SET_PWR_SAVE     0x0e  /* RTT wlan_set_powersave src :1036-1039 */
-#define RW007_CMD_GET_PWR_SAVE     0x0f  /* RTT wlan_get_powersave src :1041-1045 */
+#define RW007_CMD_SET_PWR_SAVE     0x0e  /* RTT wlan_set_powersave
+                                          * src :1036-1039 */
+#define RW007_CMD_GET_PWR_SAVE     0x0f  /* RTT wlan_get_powersave
+                                          * src :1041-1045 */
 
-/* Security value for the static join (RW007_SSID slice): WPA2/WPA3 PSK
- * AES.  RTT rt_wlan_security_t SECURITY_WPA2_AES_PSK =
- * WPA2_SECURITY(0x00400000) | AES_ENABLED(0x0004)
- * (rt-thread-dev_wlan.h:42, :47, :114).
+/* Security bits of the rt_wlan_security_t value (rt-thread-dev_wlan.h:
+ * 36-52): WEP=0x0001 TKIP=0x0002 AES=0x0004 SHARED=0x8000 WAPI=0x20000
+ * ENTERPRISE=0x80000 WPA=0x200000 WPA2=0x400000 WPA3=0x800000, OPEN=0.
  */
 
-#define RW007_SECURITY_WPA2_AES_PSK 0x00400004
+#define RW007_SEC_WEP              0x00000001
+#define RW007_SEC_TKIP             0x00000002
+#define RW007_SEC_AES              0x00000004
+#define RW007_SEC_SHARED           0x00008000
+#define RW007_SEC_WAPI             0x00020000
+#define RW007_SEC_ENTERPRISE       0x00080000
+#define RW007_SEC_WPA              0x00200000
+#define RW007_SEC_WPA2             0x00400000
+#define RW007_SEC_WPA3             0x00800000
+#define RW007_SECURITY_OPEN        0x00000000
+#define RW007_SECURITY_WPA2_AES_PSK (RW007_SEC_WPA2 | RW007_SEC_AES)
 
-/* Mode value for SET_MODE: RT_WLAN_STATION = 1
+/* Mode value for SET_MODE: RT_WLAN_STATION = 1, RT_WLAN_AP = 2
  * (reference/rw007/rt-thread-dev_wlan.h:23-30)
  */
 
 #define RW007_MODE_STATION         1
+#define RW007_MODE_AP              2
+
+/* Scan cache: one rt_wlan_info per reported AP (design 2.2 scan(get)
+ * row: host cache fed by DATA_TYPE_CB SCAN_REPORT events; RTT parses
+ * them straight out of resp->value, src :687-697).
+ */
+
+#define RW007_SCAN_MAX_APS         20
+
+/* Bounded association wait after a JOIN is accepted (CONNECT event;
+ * RTT JOIN RESP only acks the command).  30 s: the R4-2/R4-3 runs saw
+ * the first CONNECT land up to ~30 s after a boot-time join.
+ */
+
+#define RW007_ASSOC_WAIT_MS        30000
+#define RW007_ASSOC_POLL_MS        250
 
 /* JOIN value wire layout pin (rt-thread-dev_wlan.h offsets above); a
  * mismatch breaks the build instead of the association.
@@ -236,7 +274,11 @@ struct rw007_data_hdr_s
 typedef char rw007_join_layout_check[(sizeof(struct rw007_join_value_s)
                                      == 92 &&
                                      offsetof(struct rw007_join_value_s,
-                                              passwd) == 60) ? 1 : -1];
+                                              passwd) == 60 &&
+                                     offsetof(struct rw007_wlan_info_s,
+                                              rssi) == 14 &&
+                                     offsetof(struct rw007_wlan_info_s,
+                                              bssid) == 50) ? 1 : -1];
 
 /* CB event codes riding in resp.cmd (rt-thread-dev_wlan.h:59-73,
  * rt_wlan_dev_event_t; dispatch RTT src :684-733)
@@ -286,6 +328,27 @@ struct rw007_dev_s
   bool bifup;                        /* Interface is up */
   volatile bool assoc;               /* Module CONNECT event seen */
   uint16_t seq;                      /* Wire sequence number */
+
+  /* STA config store fed by the wapi handlers and consumed by the JOIN
+   * (design 2.2 passwd/essid rows: cached host-side, sent at JOIN time)
+   */
+
+  uint8_t ssid_len;
+  uint8_t ssid[33];                  /* rt_wlan_ssid_t val capacity */
+  uint8_t passwd_len;
+  uint8_t passwd[33];                /* 32 + NUL */
+  int16_t channel;                   /* SIOCSIWFREQ, 0 = module default */
+
+  /* Scan cache (producer rw007_cb_dispatch, consumer scan(get)); the
+   * flags ride behind the spinlock, the array is stable between
+   * SCAN_DONE and the next scan(set)
+   */
+
+  spinlock_t scan_lock;
+  struct rw007_wlan_info_s scan[RW007_SCAN_MAX_APS];
+  uint8_t scan_count;
+  volatile bool scanning;            /* scan(set) sent, results pending */
+  volatile bool scan_done;           /* SCAN_DONE CB seen */
 
   /* TX staging pool + FIFO of queued pool indices (design 4.4; guard:
    * spinlock, producers transmit()/rw007_cmd, consumer pump, design 4.3)

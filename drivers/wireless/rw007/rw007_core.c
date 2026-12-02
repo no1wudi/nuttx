@@ -926,6 +926,7 @@ int rw007_register(FAR struct rw007_bus_s *bus)
   dev->seq = 1;
   spin_lock_init(&dev->tx_lock);
   spin_lock_init(&dev->rx_lock);
+  spin_lock_init(&dev->scan_lock);
   nxmutex_init(&dev->cmdlock);
   nxsem_init(&dev->respsem, 0, 0);
 
