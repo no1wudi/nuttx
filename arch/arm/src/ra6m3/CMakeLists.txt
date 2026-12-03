@@ -34,6 +34,13 @@ if(CONFIG_RA_IIC0)
   list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_iic.c)
 endif()
 
+if(CONFIG_RA_PWM)
+  # The GPT PWM lower half lives in the common layer; ra6m3 consumes it by path
+  # (see common/renesas/ra).  The CONFIG_RA_PWM gate comes from this family's
+  # Kconfig; on ra4 the same name is the legacy driver's gate.
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_pwm.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 add_subdirectory(${NUTTX_DIR}/arch/arm/src/common/renesas/ra ra_common)

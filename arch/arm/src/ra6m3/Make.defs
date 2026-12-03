@@ -43,6 +43,15 @@ ifeq ($(CONFIG_RA_IIC0),y)
 CHIP_CSRCS += ra_iic.c
 endif
 
+# The GPT PWM lower half lives in the common layer; the bare name is
+# resolved through the common VPATH entry above.  The CONFIG_RA_PWM gate
+# comes from this family's Kconfig; on ra4 the same name is the legacy
+# driver's gate, which never sees this Make.defs.
+
+ifeq ($(CONFIG_RA_PWM),y)
+CHIP_CSRCS += ra_pwm.c
+endif
+
 # Required RA files
 
 CHIP_CSRCS += ra_start.c

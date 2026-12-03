@@ -92,6 +92,8 @@
 #define PFS_PSEL_IIC                (0x07 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:93 RA_PSEL_I2C */
 #define PFS_PSEL_GLCDC              (0x19 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:110 RA_PSEL_GLCDC;
                                                         * FSP IOPORT_PERIPHERAL_LCD_GRAPHICS (r_ioport_api.h:159) */
+#define PFS_PSEL_GPT1               (0x03 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:81 RA_PSEL_GPT1;
+                                                        * FSP IOPORT_PERIPHERAL_GPT1 = 0x03 (r_ioport.h) */
 
 /* IIC0 pins (RA6M3 Group Datasheet 1.7 Pin Lists, 144-pin LQFP):
  * SCL0_A = P400, SDA0_A = P401, SCL0_B = P408, SDA0_B = P407 (P204 also
@@ -150,6 +152,16 @@
 #define GPIO_RW007_CS               (gpio_pinset_t){ PORT3,PIN8,  (R_PFS_PDR | R_PFS_PODR) }
 #define GPIO_RW007_RST              (gpio_pinset_t){ PORT3,PIN12, (R_PFS_PDR) }
 #define GPIO_RW007_INT              (gpio_pinset_t){ PORT0,PIN15, (R_PFS_PCR) }
+
+/* GPT PWM output pin, proven project mapping (hmi-board-lvgl
+ * configuration.xml:1272 gpt5.gtiocb.p100, generated pin_data.c pin_cfg =
+ * IOPORT_CFG_PERIPHERAL_PIN | IOPORT_PERIPHERAL_GPT1): GTIOC5B = P100,
+ * PSEL 0x03.  Naming follows the ra4m1_pinmap.h GPIO_GPTx_GTIOCA/B rows;
+ * the GTIOC5A partner row needs the RA6M3 HM pin table (only the P100
+ * row is proven by the reference project).
+ */
+
+#define GPIO_GPT5_GTIOCB            (gpio_pinset_t){ PORT1,PIN0,  (PFS_PSEL_GPT1 | R_PFS_PMR)} /* P100 */
 
 /****************************************************************************
  * Public Types

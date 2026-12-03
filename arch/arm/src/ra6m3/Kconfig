@@ -36,6 +36,7 @@ config ARCH_CHIP_R7FA6M3AH3CFC
 	select RA_HAVE_SCI9_UART
 	select RA_HAVE_SCI3_SPI
 	select RA_HAVE_IIC0
+	select RA_HAVE_GPT5
 	select RA6M3_FAMILY
 	select RW007_RA_BUS if RW007
 
@@ -75,5 +76,47 @@ config RA_GLCDC
 		single RGB565 plane on graphics layer 1, registered at /dev/fb0.
 		Panel geometry, pixel-clock divider, TCON pin selection and the
 		line-detect IELSR slot come from the board header (BOARD_GLCDC_*).
+
+config RA_HAVE_GPT5
+	bool
+	default n
+
+config RA_GPT
+	bool
+	default n
+
+config RA_PWM
+	bool
+	default n
+	select PWM
+
+config RA_GPT5
+	bool "GPT 5"
+	default n
+	depends on RA_HAVE_GPT5
+	select RA_GPT
+
+menu "Timer Configuration"
+	depends on RA_GPT
+
+config RA_GPT5_PWM
+	bool "GPT5 PWM"
+	default n
+	depends on RA_GPT5
+	select RA_PWM
+	---help---
+		Reserve GPT 5 for use by PWM
+
+		Timer devices may be used for different purposes.  One special purpose is
+		to generate modulated outputs for such things as motor control.  If RA_GPT5
+		is defined then THIS following may also be defined to indicate that
+		the timer is intended to be used for pulsed output modulation.
+
+config RA_GPT5_OUTPUTB
+	bool "GPT5 OUTPUTB"
+	depends on RA_GPT5
+	default n
+
+endmenu # Timer Configuration
 
 endmenu # RA6M3 Peripheral Support

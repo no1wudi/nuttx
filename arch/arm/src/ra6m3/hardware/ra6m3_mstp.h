@@ -77,6 +77,17 @@
 
 #define R_MSTP_MSTPCRC_GLCDC           (1 <<  4) /* 10: Graphics LCD Controller Module Stop */
 
+/* GPT module stop bits: MSTPCRD, channel-grouped.  BSP_FEATURE_GPT_MSTP_
+ * HAS_MSTPCRE = 0 on RA6M3, so the register is MSTPCRD and the bit is
+ * (1<<5) for channels 0-7 and (1<<6) for 8-13 (FSP bsp_module_stop.h:75-82,
+ * BSP_FEATURE_GPT_MSTP_REG/BIT; Zephyr dtsi clocks cells agree: pwm0-7
+ * <&pclkd MSTPD 5>, pwm8-13 <&pclkd MSTPD 6>).  Channel-group names:
+ * ra4m1's GPT_32/GPT_16 split is a different partition of the same bits.
+ */
+
+#define R_MSTP_MSTPCRD_GPT0_7          (1 <<  5) /* 20: General PWM Timer ch0-7 Module Stop */
+#define R_MSTP_MSTPCRD_GPT8_13         (1 <<  6) /* 40: General PWM Timer ch8-13 Module Stop */
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/
