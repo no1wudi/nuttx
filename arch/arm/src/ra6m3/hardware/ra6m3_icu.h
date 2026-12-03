@@ -58,6 +58,10 @@
  #define  EVENT_ICU_IRQ13         (0x00E)  /* External pin interrupt 13 */
  #define  EVENT_ICU_IRQ14         (0x00F)  /* External pin interrupt 14 */
  #define  EVENT_ICU_IRQ15         (0x010)  /* External pin interrupt 15 */
+ #define  EVENT_IIC0_RXI          (0x063)  /* Receive data full */
+ #define  EVENT_IIC0_TXI          (0x064)  /* Transmit data empty */
+ #define  EVENT_IIC0_TEI          (0x065)  /* Transmit end */
+ #define  EVENT_IIC0_ERI          (0x066)  /* Transfer error */
  #define  EVENT_SCI0_RXI          (0x174)  /* Receive data full */
  #define  EVENT_SCI0_TXI          (0x175)  /* Transmit data empty */
  #define  EVENT_SCI0_TEI          (0x176)  /* Transmit end */

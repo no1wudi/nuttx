@@ -28,6 +28,12 @@ set(SRCS ra_start.c ra_clockconfig.c ra_lowputc.c)
 list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_icu.c
      ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_sci_serial.c)
 
+if(CONFIG_RA_IIC0)
+  # The IIC driver lives in the common layer; ra6m3 consumes it by path (see
+  # common/renesas/ra)
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_iic.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 add_subdirectory(${NUTTX_DIR}/arch/arm/src/common/renesas/ra ra_common)

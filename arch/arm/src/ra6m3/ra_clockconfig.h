@@ -34,6 +34,7 @@
  ****************************************************************************/
 
 #define RA_CPUCLK_FREQUENCY (RA_ICLK_FREQUENCY)
+#define RA_PCLKB_FREQUENCY (RA_PCKB_FREQUENCY)
 
 /****************************************************************************
  * Public Types

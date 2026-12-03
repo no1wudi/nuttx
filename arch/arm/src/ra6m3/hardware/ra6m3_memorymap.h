@@ -67,6 +67,7 @@
  #define R_GPT12_BASE        0x40078C00UL
  #define R_GPT13_BASE        0x40078D00UL
  #define R_ICU_BASE          0x40006000UL
+ #define R_IIC0_BASE         0x40053000UL
  #define R_MSTP_BASE         0x40047000UL  /* MSTPCRB at 0x40047000; MSTPCRA is in R_SYSTEM at 0x4001E01C */
  #define R_PFS_BASE          0x40040800UL  /* 15 port slots, 0x3C0 bytes */
  #define R_PMISC_BASE        0x40040D00UL

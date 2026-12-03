@@ -55,6 +55,15 @@
 #define R_SYSTEM_PRCR_PRC1                (1 <<  1) /* 02: Protect Bit 1 */
 #define R_SYSTEM_PRCR_PRC0                (1 <<  0) /* 01: Protect Bit 0 */
 
+/* Common-driver aliases (batch-A ra_gpio.h precedent): the hoisted
+ * ra_iic.c unlocks PRCR by the ra8m1 register name; ra6m3 has the same
+ * bit layout at its own single PRCR address.
+ */
+
+#define R_SYSTEM_PRCR_S                   (R_SYSTEM_PRCR)
+#define R_SYSTEM_PRCR_S_PRKEY_V0XA5       (R_SYSTEM_PRCR_PRKEY_VALUE << R_SYSTEM_PRCR_PRKEY_SHIFT)
+#define R_SYSTEM_PRCR_S_PRC1              (R_SYSTEM_PRCR_PRC1)
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

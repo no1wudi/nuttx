@@ -65,6 +65,10 @@
 #define R_MSTP_MSTPCRB_SCI8            (1 << 23) /* 00800000: Serial Communication Interface 8 Module Stop */
 #define R_MSTP_MSTPCRB_SCI9            (1 << 22) /* 00400000: Serial Communication Interface 9 Module Stop */
 
+/* IIC module stop bits: MSTPCRB bit = 9 - channel (IIC0 = bit 9) */
+
+#define R_MSTP_MSTPCRB_MSTPB9           (1 <<  9) /* 200: I2C Bus Interface 0 Module Stop */
+
 #define R_MSTP_MSTPCRC_ELC             (1 << 14) /* 4000: Event Link Controller Module Stop */
 
 /****************************************************************************

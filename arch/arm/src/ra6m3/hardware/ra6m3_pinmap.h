@@ -89,6 +89,19 @@
 
 #define PFS_PSEL_SCI9               (0x05 << R_PFS_PSEL_SHIFT)
 #define PFS_PSEL_SCI3               (0x05 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:88 RA_PSEL_SCI_3 */
+#define PFS_PSEL_IIC                (0x07 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:93 RA_PSEL_I2C */
+
+/* IIC0 pins (RA6M3 Group Datasheet 1.7 Pin Lists, 144-pin LQFP):
+ * SCL0_A = P400, SDA0_A = P401, SCL0_B = P408, SDA0_B = P407 (P204 also
+ * lists SCL0_B with no SDA0 partner on port 2).  Each pin routes to the
+ * channel independently by its own PFS PSEL, so the SCL/SDA pair need
+ * not share a datasheet group.
+ */
+
+#define GPIO_SCL0_1                 (gpio_pinset_t){ PORT4,PIN0,  (PFS_PSEL_IIC | R_PFS_PMR)}
+#define GPIO_SDA0_1                 (gpio_pinset_t){ PORT4,PIN1,  (PFS_PSEL_IIC | R_PFS_PMR)}
+#define GPIO_SCL0_2                 (gpio_pinset_t){ PORT4,PIN8,  (PFS_PSEL_IIC | R_PFS_PMR)}
+#define GPIO_SDA0_2                 (gpio_pinset_t){ PORT4,PIN7,  (PFS_PSEL_IIC | R_PFS_PMR)}
 
 /* RW007 WiFi module GPIOs (rtt_hmi board wiring; levels per hmi_board dts).
  * cfg is the raw PmnPFS value written by ra_configgpio().

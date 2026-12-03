@@ -36,6 +36,13 @@ VPATH := ra6m3 $(VPATH)
 CHIP_CSRCS += ra_icu.c
 CHIP_CSRCS += ra_sci_serial.c
 
+# The IIC driver lives in the common layer; the bare name is resolved
+# through the common VPATH entry above
+
+ifeq ($(CONFIG_RA_IIC0),y)
+CHIP_CSRCS += ra_iic.c
+endif
+
 # Required RA files
 
 CHIP_CSRCS += ra_start.c

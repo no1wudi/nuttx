@@ -101,6 +101,18 @@
 #define SCI3_ERI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive error */
 #endif
 
+/* IIC0: the common ra_iic.c consumes these as .rxirq/.txirq/.teirq/.erirq
+ * (events EVENT_IIC0_RXI..ERI, ra6m3_icu.h).  Kept after the SCI9/SCI3
+ * blocks so existing soft-allocated IELSR channels stay stable.
+ */
+
+#if defined(CONFIG_RA_HAVE_IIC0)
+#define IIC0_RXI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive data full */
+#define IIC0_TXI   (RA_IRQ_FIRST + __COUNTER__)  /* Transmit data empty */
+#define IIC0_TEI   (RA_IRQ_FIRST + __COUNTER__)  /* Transmit end */
+#define IIC0_ERI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive error */
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

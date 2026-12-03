@@ -70,6 +70,15 @@
 #define GPIO_SCI9_RX   (gpio_pinset_t){ 1, 10, (PFS_PSEL_SCI9 | R_PFS_PMR) } /* P110 */
 #define GPIO_SCI9_TX   (gpio_pinset_t){ 1,  9, (PFS_PSEL_SCI9 | R_PFS_PMR) } /* P109 */
 
+/* IIC0 compile-gate pin selection (no board device is wired to this bus;
+ * the driver is exercised at build time only).  Unclaimed IIC0-capable
+ * pins per the RA6M3 datasheet pin lists: SCL0_A = P400, SDA0_B = P407
+ * (the group partners P401/P408 are RMII-wired on this board).
+ */
+
+#define GPIO_IIC0_SCL  GPIO_SCL0_1  /* P400 */
+#define GPIO_IIC0_SDA  GPIO_SDA0_2  /* P407 */
+
 /* ID_CODE */
 
 #define IDCODE1   0xFFFFFFFF
