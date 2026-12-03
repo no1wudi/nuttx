@@ -79,6 +79,33 @@
 #define GPIO_IIC0_SCL  GPIO_SCL0_1  /* P400 */
 #define GPIO_IIC0_SDA  GPIO_SDA0_2  /* P407 */
 
+/* GT911 capacitive touch panel, schematic LCD_CTP_* nets: the CTP pins
+ * carry no hardware IIC function, so the panel rides a bit-bang bus
+ * (ra6m3_touch.c).  SCL = P202, SDA = P203 (external 4.7K pull-ups on
+ * both -> NMOS open-drain outputs).  INT = P004 routed to ICU IRQ9
+ * (PFS ISEL; falling edge = touch data ready): the PFS pull-up is
+ * required because the schematic has no external pull on CTP_INT and
+ * the net floats low otherwise, so the GT911's low-going buffer-ready
+ * level would produce no falling edge.  CTP_RST = P801 is deliberately
+ * left unconfigured -- no reset pulse is issued (R14 4.7K holds the
+ * net high; see the ra6m3_touch.c file header).  cfg is the raw PmnPFS
+ * value written by ra_configgpio().
+ */
+
+#define GPIO_CTP_SCL  (gpio_pinset_t){ 2, 2, (R_PFS_PDR | R_PFS_NCODR) } /* P202 */
+#define GPIO_CTP_SDA  (gpio_pinset_t){ 2, 3, (R_PFS_PDR | R_PFS_NCODR) } /* P203 */
+#define GPIO_CTP_INT  (gpio_pinset_t){ 0, 4, (R_PFS_ISEL | R_PFS_PCR) }  /* P004 */
+
+/* LCD/CTP power-domain enable, schematic net LCD_PWR_EN = LCD_BL_EN (one
+ * net, joined on the MCU sheet) = P105.  Drives Q4, which turns on the Q3
+ * load switch feeding VCC_LCD (the LCD-module logic VDD on Con1 pins
+ * 4/31); the same net enables the backlight-rail switch Q1.  Off by
+ * default (22K gate pull-up).  The connector VDD of the CTP itself (Con2
+ * pin 2) is on the always-on +3.3V buck rail.
+ */
+
+#define GPIO_CTP_PWR  (gpio_pinset_t){ 1, 5, (R_PFS_PDR) }               /* P105 */
+
 /* ID_CODE */
 
 #define IDCODE1   0xFFFFFFFF

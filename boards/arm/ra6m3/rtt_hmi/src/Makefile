@@ -30,4 +30,8 @@ CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)$(DELIM)arch$(DELIM)arm$(DELIM)src$(DELIM)com
 
 CSRCS = ra6m3_boot.c ra6m3_bringup.c
 
+ifeq ($(CONFIG_INPUT_GT9XX),y)
+CSRCS += ra6m3_touch.c
+endif
+
 include $(TOPDIR)/boards/Board.mk

@@ -55,5 +55,17 @@
 
 int rtt_hmi_bringup(void);
 
+/****************************************************************************
+ * Name: rtt_hmi_touch_init
+ *
+ * Description:
+ *   Initialize the GT911 touch panel (bit-bang I2C bus + /dev/input0).
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_INPUT_GT9XX)
+int rtt_hmi_touch_init(void);
+#endif
+
 #endif /* __ASSEMBLY */
 #endif /* __BOARDS_ARM_RA6M3_RTT_HMI_SRC_H */

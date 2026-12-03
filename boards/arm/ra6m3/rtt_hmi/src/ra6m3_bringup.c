@@ -35,6 +35,8 @@
 #  include "ra_rw007_bus.h"
 #endif
 
+#include "rtt_hmi.h"
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -67,6 +69,19 @@ int rtt_hmi_bringup(void)
   else if (rw007_register(bus) != OK)
     {
       syslog(LOG_ERR, "rw007: register failed\n");
+    }
+#endif
+
+#ifdef CONFIG_INPUT_GT9XX
+  /* GT911 touch panel: bit-bang I2C bus on P202/P203, device on
+   * /dev/input0.
+   */
+
+  int ret = rtt_hmi_touch_init();
+
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "gt911: touch init failed: %d\n", ret);
     }
 #endif
 
