@@ -64,4 +64,16 @@ config RA_SCI3_SPI
 	depends on RA_HAVE_SCI3_SPI
 	select SCI3_SPIDRIVER
 
+config RA_GLCDC
+	bool "GLCDC display controller (framebuffer)"
+	default n
+	select DRIVERS_VIDEO
+	select VIDEO_FB
+	select FB_SYNC
+	---help---
+		Enable the GLCDC (Graphics LCD Controller) framebuffer driver:
+		single RGB565 plane on graphics layer 1, registered at /dev/fb0.
+		Panel geometry, pixel-clock divider, TCON pin selection and the
+		line-detect IELSR slot come from the board header (BOARD_GLCDC_*).
+
 endmenu # RA6M3 Peripheral Support

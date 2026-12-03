@@ -47,3 +47,9 @@ endif
 ifeq ($(CONFIG_RW007_RA_BUS),y)
 CHIP_CSRCS += ra_rw007_bus.c
 endif
+
+# GLCDC framebuffer driver (ra6m3 only today)
+
+ifeq ($(CONFIG_RA_GLCDC),y)
+CHIP_CSRCS += ra_glcdc.c
+endif

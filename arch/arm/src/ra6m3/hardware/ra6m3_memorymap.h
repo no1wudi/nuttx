@@ -52,6 +52,7 @@
  #define R_FACI_HP_CMD_BASE  0x407E0000UL
  #define R_FACI_HP_BASE      0x407FE000UL
  #define R_FLASH_BASE        0x00000000UL  /* Code flash 2 MiB */
+ #define R_GLCDC_BASE        0x400E0000UL  /* Graphics LCD Controller, block size 0x1454 */
  #define R_GPT0_BASE         0x40078000UL
  #define R_GPT1_BASE         0x40078100UL
  #define R_GPT2_BASE         0x40078200UL

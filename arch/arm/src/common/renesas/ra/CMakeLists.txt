@@ -37,4 +37,8 @@ if(CONFIG_RW007_RA_BUS)
   list(APPEND SRCS ra_rw007_bus.c)
 endif()
 
+if(CONFIG_RA_GLCDC)
+  list(APPEND SRCS ra_glcdc.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})

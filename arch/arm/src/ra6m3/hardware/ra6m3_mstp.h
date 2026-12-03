@@ -71,6 +71,12 @@
 
 #define R_MSTP_MSTPCRC_ELC             (1 << 14) /* 4000: Event Link Controller Module Stop */
 
+/* GLCDC module stop bit: MSTPCRC bit = 4 - channel (GLCDC channel 0 = bit
+ * 4; FSP bsp_module_stop.h:287-289, R_BSP_MODULE_START(FSP_IP_GLCDC, 0))
+ */
+
+#define R_MSTP_MSTPCRC_GLCDC           (1 <<  4) /* 10: Graphics LCD Controller Module Stop */
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

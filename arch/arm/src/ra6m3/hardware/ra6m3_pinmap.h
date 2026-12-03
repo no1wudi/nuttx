@@ -90,6 +90,8 @@
 #define PFS_PSEL_SCI9               (0x05 << R_PFS_PSEL_SHIFT)
 #define PFS_PSEL_SCI3               (0x05 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:88 RA_PSEL_SCI_3 */
 #define PFS_PSEL_IIC                (0x07 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:93 RA_PSEL_I2C */
+#define PFS_PSEL_GLCDC              (0x19 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:110 RA_PSEL_GLCDC;
+                                                        * FSP IOPORT_PERIPHERAL_LCD_GRAPHICS (r_ioport_api.h:159) */
 
 /* IIC0 pins (RA6M3 Group Datasheet 1.7 Pin Lists, 144-pin LQFP):
  * SCL0_A = P400, SDA0_A = P401, SCL0_B = P408, SDA0_B = P407 (P204 also
@@ -102,6 +104,37 @@
 #define GPIO_SDA0_1                 (gpio_pinset_t){ PORT4,PIN1,  (PFS_PSEL_IIC | R_PFS_PMR)}
 #define GPIO_SCL0_2                 (gpio_pinset_t){ PORT4,PIN8,  (PFS_PSEL_IIC | R_PFS_PMR)}
 #define GPIO_SDA0_2                 (gpio_pinset_t){ PORT4,PIN7,  (PFS_PSEL_IIC | R_PFS_PMR)}
+
+/* GLCDC RGB565 panel pins (rtt_hmi wiring, lifted from the FSP pin
+ * configurator of the proven hmi-board-lvgl project -- configuration.xml
+ * lines 1251-1271; every pin is generated with DRIVE_HIGH, pin_data.c,
+ * i.e. PFS DSCR+DSCR1).  TCON pin roles per the working hal_data.c
+ * (TCON_PIN_0 = HSYNC, PIN_1 = VSYNC, PIN_2 = DE); the panel DISP net is
+ * NOT a GLCDC pin on this board -- it is driven through the P105
+ * LCD_PWR_EN GPIO chain (see the board.h note).
+ */
+
+#define GPIO_LCD_CLK                (gpio_pinset_t){ PORT1,PIN1,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P101 */
+#define GPIO_LCD_HSYNC              (gpio_pinset_t){ PORT1,PIN2,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P102, TCON0 */
+#define GPIO_LCD_VSYNC              (gpio_pinset_t){ PORT1,PIN3,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P103, TCON1 */
+#define GPIO_LCD_DE                 (gpio_pinset_t){ PORT1,PIN4,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P104, TCON2 */
+
+#define GPIO_LCD_DATA0              (gpio_pinset_t){ PORT1,PIN6,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P106 */
+#define GPIO_LCD_DATA1              (gpio_pinset_t){ PORT1,PIN7,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P107 */
+#define GPIO_LCD_DATA2              (gpio_pinset_t){ PORT6,PIN0,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P600 */
+#define GPIO_LCD_DATA3              (gpio_pinset_t){ PORT6,PIN1,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P601 */
+#define GPIO_LCD_DATA4              (gpio_pinset_t){ PORT6,PIN2,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P602 */
+#define GPIO_LCD_DATA5              (gpio_pinset_t){ PORT6,PIN10, (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P610 */
+#define GPIO_LCD_DATA6              (gpio_pinset_t){ PORT6,PIN9,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P609 */
+#define GPIO_LCD_DATA7              (gpio_pinset_t){ PORT6,PIN8,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P608 */
+#define GPIO_LCD_DATA8              (gpio_pinset_t){ PORT1,PIN15, (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P115 */
+#define GPIO_LCD_DATA9              (gpio_pinset_t){ PORT1,PIN14, (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P114 */
+#define GPIO_LCD_DATA10             (gpio_pinset_t){ PORT1,PIN13, (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P113 */
+#define GPIO_LCD_DATA11             (gpio_pinset_t){ PORT1,PIN12, (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P112 */
+#define GPIO_LCD_DATA12             (gpio_pinset_t){ PORT1,PIN11, (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P111 */
+#define GPIO_LCD_DATA13             (gpio_pinset_t){ PORT3,PIN1,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P301 */
+#define GPIO_LCD_DATA14             (gpio_pinset_t){ PORT3,PIN2,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P302 */
+#define GPIO_LCD_DATA15             (gpio_pinset_t){ PORT3,PIN3,  (PFS_PSEL_GLCDC | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P303 */
 
 /* RW007 WiFi module GPIOs (rtt_hmi board wiring; levels per hmi_board dts).
  * cfg is the raw PmnPFS value written by ra_configgpio().

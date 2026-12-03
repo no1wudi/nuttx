@@ -113,6 +113,9 @@
  #define  EVENT_SCI9_TEI          (0x1AC)  /* Transmit end */
  #define  EVENT_SCI9_ERI          (0x1AD)  /* Receive error */
  #define  EVENT_SCI9_AM           (0x1AE)  /* Address match event */
+ #define  EVENT_GLCDC_LINE_DETECT (0x1FA)  /* Specified line detection */
+ #define  EVENT_GLCDC_UNDERFLOW_1 (0x1FB)  /* Graphics 1 underflow */
+ #define  EVENT_GLCDC_UNDERFLOW_2 (0x1FC)  /* Graphics 2 underflow */
 
 /****************************************************************************
  * Public Types
