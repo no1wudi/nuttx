@@ -35,6 +35,12 @@
 #  include "ra_rw007_bus.h"
 #endif
 
+#ifdef CONFIG_RA_GLCDC
+#  include <arch/board/board.h>
+#  include "ra_gpio.h"
+#  include "ra_glcdc.h"
+#endif
+
 #include "rtt_hmi.h"
 
 /****************************************************************************
@@ -51,6 +57,8 @@
 
 int rtt_hmi_bringup(void)
 {
+  int ret;
+
   syslog(LOG_INFO, "Bringup rtt_hmi...\n");
 
 #ifdef CONFIG_RW007_RA_BUS
@@ -77,11 +85,31 @@ int rtt_hmi_bringup(void)
    * /dev/input0.
    */
 
-  int ret = rtt_hmi_touch_init();
+  ret = rtt_hmi_touch_init();
 
   if (ret < 0)
     {
       syslog(LOG_ERR, "gt911: touch init failed: %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_RA_GLCDC
+  /* GLCDC display: register the framebuffer at /dev/fb0, then turn the
+   * backlight fully on (P100 drives the boost-converter EN through the
+   * transistor stage; PWM dimming comes later).  Runs after the touch
+   * init above, which raises P105 (LCD_PWR_EN): the panel logic must
+   * be powered before the backlight.
+   */
+
+  ret = ra_glcdc_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "glcdc: fb init failed: %d\n", ret);
+    }
+  else
+    {
+      ra_configgpio(GPIO_LCD_BL);
+      ra_gpiowrite(GPIO_LCD_BL, true);
     }
 #endif
 

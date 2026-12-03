@@ -79,6 +79,62 @@
 #define GPIO_IIC0_SCL  GPIO_SCL0_1  /* P400 */
 #define GPIO_IIC0_SDA  GPIO_SDA0_2  /* P407 */
 
+/* GLCDC display pin selection (RGB565, 480x272 panel; family pinmap
+ * hardware/ra6m3_pinmap.h).  Control signals are board-selected here;
+ * all 16 data lines of the FPC are wired exactly as the family
+ * GPIO_LCD_DATA0..15 entries (P106/P107/P600-P602/P608-P610/P111-P115/
+ * P301-P303, the FSP configurator mapping of the proven hmi-board-lvgl
+ * project), so the fb driver consumes those directly.  Panel timing
+ * roles: TCON0 = HSYNC, TCON1 = VSYNC, TCON2 = DE (hal_data.c of the
+ * reference project).
+ */
+
+#define GPIO_LCD0_CLK    GPIO_LCD_CLK    /* P101 */
+#define GPIO_LCD0_HSYNC  GPIO_LCD_HSYNC  /* P102, TCON0 */
+#define GPIO_LCD0_VSYNC  GPIO_LCD_VSYNC  /* P103, TCON1 */
+#define GPIO_LCD0_DE     GPIO_LCD_DE     /* P104, TCON2 */
+
+/* LCD_PWR_EN = P105 (GPIO_CTP_PWR below): the panel DISP net is driven
+ * from this power-enable GPIO chain, not by a GLCDC TCON pin.  The GLCDC
+ * bring-up must drive it high before the panel shows output; keep the
+ * power-on order (panel logic first, then backlight) as in the reference
+ * drv_lcd.c.
+ */
+
+/* GLCDC panel timing and clock (proven hmi-board-lvgl configuration,
+ * ra6m3-notes.md Batch K0: 240 MHz PLL / 24 = 10 MHz pixel clock,
+ * 60.28 Hz refresh at the 525x316 total geometry; HSYNC/VSYNC
+ * LOACTIVE, DE HIACTIVE, sync edges rising, RGB565 in and out, BGR
+ * color order, dithering off -- all fixed in the driver).
+ */
+
+#define BOARD_GLCDC_HTOTAL          525
+#define BOARD_GLCDC_VTOTAL          316
+#define BOARD_GLCDC_XRES            480
+#define BOARD_GLCDC_YRES            272
+#define BOARD_GLCDC_HBACK_PORCH     40
+#define BOARD_GLCDC_VBACK_PORCH     8
+#define BOARD_GLCDC_HSYNC_WIDTH     1
+#define BOARD_GLCDC_VSYNC_WIDTH     1
+#define BOARD_GLCDC_CLK_DIVISOR     24
+
+/* Line-detect interrupt IELSR slot (one NVIC vector per IELSR slot on
+ * RA).  Board slot map: SCI9 RXI/TEI/ERI/TXI 0-3, SCI3 SPI 4-7, IIC0
+ * 8-11 (allocated, runtime-unrouted), GT911 CTP INT 12, GLCDC line
+ * detect 13 (this block), free: 14, 16+, RW007 INT 15 (hardcoded in
+ * ra_rw007_bus.c).
+ */
+
+#define BOARD_GLCDC_LINE_DETECT_IELSR 13
+
+/* Backlight: P100 = LCD_BL_PWM, wired to the boost-converter EN pin
+ * through a transistor stage.  Forced high (full on) until the PWM
+ * backlight driver lands; drive after the GLCDC start and only with
+ * the panel power chain (P105) already up.
+ */
+
+#define GPIO_LCD_BL   (gpio_pinset_t){ 1, 0, (R_PFS_PDR) }  /* P100 */
+
 /* GT911 capacitive touch panel, schematic LCD_CTP_* nets: the CTP pins
  * carry no hardware IIC function, so the panel rides a bit-bang bus
  * (ra6m3_touch.c).  SCL = P202, SDA = P203 (external 4.7K pull-ups on
