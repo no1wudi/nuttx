@@ -67,5 +67,18 @@ int rtt_hmi_bringup(void);
 int rtt_hmi_touch_init(void);
 #endif
 
+/****************************************************************************
+ * Name: rtt_hmi_pwm_setup
+ *
+ * Description:
+ *   Initialize PWM and register the PWM device (/dev/pwm0), then start
+ *   the LCD backlight at the board default frequency and duty.
+ *
+ ****************************************************************************/
+
+#if defined(CONFIG_PWM) && defined(CONFIG_RA_PWM)
+int rtt_hmi_pwm_setup(void);
+#endif
+
 #endif /* __ASSEMBLY */
 #endif /* __BOARDS_ARM_RA6M3_RTT_HMI_SRC_H */

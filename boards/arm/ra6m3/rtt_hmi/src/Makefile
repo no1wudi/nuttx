@@ -34,4 +34,8 @@ ifeq ($(CONFIG_INPUT_GT9XX),y)
 CSRCS += ra6m3_touch.c
 endif
 
+ifeq ($(CONFIG_PWM),y)
+CSRCS += ra6m3_pwm.c
+endif
+
 include $(TOPDIR)/boards/Board.mk

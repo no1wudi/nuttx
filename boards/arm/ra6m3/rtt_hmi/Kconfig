@@ -26,4 +26,13 @@
 
 if ARCH_BOARD_RTT_HMI
 
+config RTT_HMI_PWM_CHANNEL
+	int "PWM channel number"
+	default 5 if RA_GPT5_PWM
+	range 0 13
+	depends on PWM && RA_PWM
+	---help---
+		Selects the PWM channel number that will be used to drive the
+		LCD backlight.  See apps/examples/pwm.
+
 endif

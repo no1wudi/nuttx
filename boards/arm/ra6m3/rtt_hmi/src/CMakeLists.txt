@@ -26,6 +26,10 @@ if(CONFIG_INPUT_GT9XX)
   list(APPEND SRCS ra6m3_touch.c)
 endif()
 
+if(CONFIG_PWM)
+  list(APPEND SRCS ra6m3_pwm.c)
+endif()
+
 target_sources(board PRIVATE ${SRCS})
 
 # Board sources include arch headers directly ("ra_gpio.h", "ra_sci_spi.h",

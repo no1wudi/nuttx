@@ -128,12 +128,25 @@
 #define BOARD_GLCDC_LINE_DETECT_IELSR 13
 
 /* Backlight: P100 = LCD_BL_PWM, wired to the boost-converter EN pin
- * through a transistor stage.  Forced high (full on) until the PWM
- * backlight driver lands; drive after the GLCDC start and only with
- * the panel power chain (P105) already up.
+ * through a transistor stage (full-on = 100% high).  P100 also carries
+ * the GPT function GTIOC5B (family pinmap GPIO_GPT5_GTIOCB, PSEL 0x03
+ * per the proven hmi-board-lvgl project); the PWM driver muxes the pad
+ * itself at pwm_setup, so this pinset is the GTIOC5B row.  Drive after
+ * the GLCDC start and only with the panel power chain (P105) already up.
+ * Backlight defaults live in BOARD_LCD_BL_* below.
  */
 
-#define GPIO_LCD_BL   (gpio_pinset_t){ 1, 0, (R_PFS_PDR) }  /* P100 */
+#define GPIO_LCD_BL   GPIO_GPT5_GTIOCB /* P100, GTIOC5B */
+
+/* Backlight PWM defaults applied at bring-up: 100 kHz / 70%, the proven
+ * hmi-board-lvgl runtime values (drv_lcd.c reprograms RTT "pwm5" to the
+ * same numbers).  At PCLKD = 120 MHz: period = 1200 counts (GTPR),
+ * duty = round(1200 * 45875 / 65535) = 840 counts -> GTCCRB = 839
+ * (the GTCCRx register is duty-1, FSP saw-wave convention).
+ */
+
+#define BOARD_LCD_BL_FREQUENCY  100000
+#define BOARD_LCD_BL_DUTY       45875   /* 0.7 * 65535, rounded */
 
 /* GT911 capacitive touch panel, schematic LCD_CTP_* nets: the CTP pins
  * carry no hardware IIC function, so the panel rides a bit-bang bus

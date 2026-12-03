@@ -94,11 +94,10 @@ int rtt_hmi_bringup(void)
 #endif
 
 #ifdef CONFIG_RA_GLCDC
-  /* GLCDC display: register the framebuffer at /dev/fb0, then turn the
-   * backlight fully on (P100 drives the boost-converter EN through the
-   * transistor stage; PWM dimming comes later).  Runs after the touch
-   * init above, which raises P105 (LCD_PWR_EN): the panel logic must
-   * be powered before the backlight.
+  /* GLCDC display: register the framebuffer at /dev/fb0, then start the
+   * backlight PWM (P100 = GTIOC5B) at the board defaults and register it
+   * at /dev/pwm0.  Runs after the touch init above, which raises P105
+   * (LCD_PWR_EN): the panel logic must be powered before the backlight.
    */
 
   ret = ra_glcdc_initialize();
@@ -106,11 +105,16 @@ int rtt_hmi_bringup(void)
     {
       syslog(LOG_ERR, "glcdc: fb init failed: %d\n", ret);
     }
+#if defined(CONFIG_PWM) && defined(CONFIG_RA_PWM)
   else
     {
-      ra_configgpio(GPIO_LCD_BL);
-      ra_gpiowrite(GPIO_LCD_BL, true);
+      ret = rtt_hmi_pwm_setup();
+      if (ret < 0)
+        {
+          syslog(LOG_ERR, "backlight: pwm setup failed: %d\n", ret);
+        }
     }
+#endif
 #endif
 
   return OK;
