@@ -42,8 +42,13 @@
 #define R_PORT_PODR_OFFSET              0x0000  /* Pmn Output Data (16-bits) */
 #define R_PORT_PDR_OFFSET               0x0002  /* Pmn Direction (16-bits) */
 #define R_PORT_PCNTR2_OFFSET            0x0004  /* Port Control Register 2 (32-bits) */
-#define R_PORT_EIDR_OFFSET              0x0004  /* Port Event Input Data (16-bits) */
-#define R_PORT_PIDR_OFFSET              0x0006  /* Pmn State (16-bits) */
+
+/* PIDR is the lower halfword of PCNTR2 and EIDR the upper -- do NOT
+ * follow the CMSIS 16-bit alias union, which lists EIDR first.
+ */
+
+#define R_PORT_PIDR_OFFSET              0x0004  /* Pmn State (16-bits) */
+#define R_PORT_EIDR_OFFSET              0x0006  /* Port Event Input Data (16-bits) */
 #define R_PORT_PCNTR3_OFFSET            0x0008  /* Port Control Register 3 (32-bits) */
 #define R_PORT_PORR_OFFSET              0x0008  /* Pmn Output Reset (16-bits) */
 #define R_PORT_POSR_OFFSET              0x000a  /* Pmn Output Set (16-bits) */
