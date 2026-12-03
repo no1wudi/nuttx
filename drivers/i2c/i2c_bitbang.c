@@ -162,6 +162,16 @@ static int i2c_bitbang_transfer(FAR struct i2c_master_s *dev,
 
           if (ret < 0)
             {
+              /* Abort: the bus is stuck at wait_ack (SCL high, SDA
+               * released).  Emit a STOP -- SCL first, so SDA is not
+               * pulled low while SCL is high (a spurious START).  Same
+               * for the data-byte failure below.
+               */
+
+              i2c_bitbang_set_scl(priv, false, false);
+              i2c_bitbang_set_sda(priv, false);
+              i2c_bitbang_set_scl(priv, true, true);
+              i2c_bitbang_set_sda(priv, true);
               goto out;
             }
         }
@@ -222,6 +232,12 @@ static int i2c_bitbang_transfer(FAR struct i2c_master_s *dev,
 
               if (ret < 0)
                 {
+                  /* Abort: emit STOP, SCL first (see above). */
+
+                  i2c_bitbang_set_scl(priv, false, false);
+                  i2c_bitbang_set_sda(priv, false);
+                  i2c_bitbang_set_scl(priv, true, true);
+                  i2c_bitbang_set_sda(priv, true);
                   goto out;
                 }
 
