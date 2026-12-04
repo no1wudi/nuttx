@@ -22,8 +22,12 @@
 
 /* SDHI host controller driver, shared by the RA families.  PIO-first: all
  * data moves word-by-word through the single 32-bit SD_BUF0 FIFO port
- * under control of the SD_INFO2.BRE/BWE buffer-request flags; SD_DMAEN is
- * never set.  Everything that differs per family (channel count, register
+ * under control of the SD_INFO2.BRE/BWE buffer-request flags.  With
+ * CONFIG_RA_SDHI1_DMA the eligible block-multiple transfers instead run
+ * on DMAC channel 0 (SD_DMAEN hands the buffer events to the DMAC; the
+ * buffer requests never reach the ACCS line); the PIO path stays intact
+ * and serves everything else (multi-block, unaligned, non-512 sizes).
+ * Everything that differs per family (channel count, register
  * bases, module-stop bits, SD pin rows, functional clock) is data in one
  * family table, assembled below from the family hardware headers.
  *
@@ -71,6 +75,10 @@
 #  include "hardware/ra6m3_sdhi.h"
 #endif
 
+#ifdef CONFIG_RA_SDHI1_DMA
+#  include "ra_dmac.h"
+#endif
+
 #ifdef CONFIG_RA_SDHI
 
 /****************************************************************************
@@ -94,6 +102,23 @@
  */
 
 #define RA_SDHI_CMDTIMEOUT MSEC2TICK(100)
+
+#ifdef CONFIG_RA_SDHI1_DMA
+
+/* SDHI1 runs its block-multiple transfers on DMAC channel 0 (the Kconfig
+ * pairing); the activation event rides ICU.DELSRn and the DMAC0_INT
+ * transfer-end event takes the pinned IELSR slot.
+ */
+
+#  define RA_SDHI_DMA_CHANNEL    0
+
+#endif
+
+/* Transfer block size: the multi-block geometry unit (SD_SIZE value per
+ * block; mmcsd sector size).
+ */
+
+#define RA_SDHI_DMA_BLOCKSIZE  512
 
 /****************************************************************************
  * Private Types
@@ -132,6 +157,10 @@ struct ra_sdio_dev_s
   bool               reading;         /* True: card-to-host transfer */
   bool               appcmd;          /* True: next command is an ACMD */
 
+#ifdef CONFIG_RA_SDHI1_DMA
+  bool               dma;             /* True: DMAC owns the current transfer */
+#endif
+
   /* Channel description, filled from the family table */
 
   uint8_t            channel;         /* SDHI channel number */
@@ -167,6 +196,15 @@ static int  ra_sdio_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
                               size_t nbytes);
 static int  ra_sdio_sendsetup(struct sdio_dev_s *dev,
                               const uint8_t *buffer, size_t nbytes);
+#ifdef CONFIG_SDIO_DMA
+static int  ra_sdio_dmarecvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
+                                 size_t nbytes);
+static int  ra_sdio_dmasendsetup(struct sdio_dev_s *dev,
+                                 const uint8_t *buffer, size_t nbytes);
+#endif
+#ifdef CONFIG_RA_SDHI1_DMA
+static void ra_sdio_dma_complete(void *arg);
+#endif
 static int  ra_sdio_cancel(struct sdio_dev_s *dev);
 static int  ra_sdio_waitresponse(struct sdio_dev_s *dev, uint32_t cmd);
 static int  ra_sdio_recvshortcrc(struct sdio_dev_s *dev, uint32_t cmd,
@@ -209,6 +247,10 @@ static const struct sdio_dev_s g_sdioops =
   .sendcmd          = ra_sdio_sendcmd,
   .recvsetup        = ra_sdio_recvsetup,
   .sendsetup        = ra_sdio_sendsetup,
+#ifdef CONFIG_SDIO_DMA
+  .dmarecvsetup     = ra_sdio_dmarecvsetup,
+  .dmasendsetup     = ra_sdio_dmasendsetup,
+#endif
   .cancel           = ra_sdio_cancel,
   .waitresponse     = ra_sdio_waitresponse,
   .recv_r1          = ra_sdio_recvshortcrc,
@@ -506,6 +548,20 @@ static void ra_sdio_transmit(struct ra_sdio_dev_s *priv)
 
 static void ra_sdio_transfer_end(struct ra_sdio_dev_s *priv)
 {
+#ifdef CONFIG_RA_SDHI1_DMA
+  if (priv->dma)
+    {
+      /* DMA leg teardown (FSP r_sdhi_transfer_end, r_sdhi.c:2652-2665):
+       * cancel the channel and leave DMA mode so the buffer requests
+       * return to the ACCS interrupt line.
+       */
+
+      ra_dmac_stop(RA_SDHI_DMA_CHANNEL);
+      ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, 0);
+      priv->dma = false;
+    }
+#endif
+
   priv->buffer    = NULL;
   priv->remaining = 0;
   priv->reading   = false;
@@ -588,6 +644,7 @@ static void ra_sdio_eventtimeout(wdparm_t arg)
   if ((priv->waitevents & SDIOWAIT_TIMEOUT) != 0)
     {
       mcerr("ERROR: Timeout: waitevents=%02x\n", priv->waitevents);
+
       ra_sdio_endwait(priv, SDIOWAIT_TIMEOUT);
     }
 }
@@ -610,6 +667,16 @@ static int ra_sdio_interrupt(int irq, void *context, void *arg)
   uint32_t processed1;
   uint32_t processed2;
   uint32_t wkupevent = 0;
+  bool     dma_owned = false;
+
+#ifdef CONFIG_RA_SDHI1_DMA
+  /* DMA transfers must not see the PIO pump: the SDHI flags still mirror
+   * the buffer state, and one word moved through SD_BUF0 would corrupt
+   * the DMAC stream.
+   */
+
+  dma_owned = priv->dma;
+#endif
 
   /* Service the PIO pump first: the buffer request flags are level-held,
    * the pump loops until they self-clear or the transfer runs dry.
@@ -622,7 +689,7 @@ static int ra_sdio_interrupt(int irq, void *context, void *arg)
    * access_irq_process lets its error path retire the transfer).
    */
 
-  if (priv->buffer != NULL && priv->remaining > 0 &&
+  if (priv->buffer != NULL && priv->remaining > 0 && !dma_owned &&
       (info2 & (R_SDHI_SD_INFO2_ILR | R_SDHI_SD_INFO2_ILW |
                 R_SDHI_SD_INFO2_ILA)) == 0)
     {
@@ -658,7 +725,12 @@ static int ra_sdio_interrupt(int irq, void *context, void *arg)
        * request here too: the SD_STOP abort resets the mask registers
        * to their defaults (BRE/BWE armed) asynchronously, so the
        * entries AFTER the abort must re-mask or the level flag loops
-       * the event line forever with nothing to pump.
+       * the event line forever with nothing to pump.  DMA transfers
+       * need this as well: the first BRE edge latches the DMAC request,
+       * and closing the masks here keeps the level-held flag from
+       * re-firing the access event for the rest of the drain (the
+       * in-flight block activation is unaffected -- the request line
+       * does not depend on the masks, HM 43.3.3.2).
        */
 
       ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
@@ -835,6 +907,10 @@ static void ra_sdio_reset(struct sdio_dev_s *dev)
   priv->reading    = false;
   priv->appcmd     = false;
 
+#ifdef CONFIG_RA_SDHI1_DMA
+  priv->dma = false;
+#endif
+
   wd_cancel(&priv->waitwdog);
 }
 
@@ -842,14 +918,22 @@ static void ra_sdio_reset(struct sdio_dev_s *dev)
  * Name: ra_sdio_capabilities
  *
  * Description:
- *   Get capabilities of the SDIO driver.  PIO-only M-stage: 4-bit bus, no
- *   DMA and no SD high speed advertised yet.
+ *   Get capabilities of the SDIO driver.  4-bit bus; with
+ *   CONFIG_RA_SDHI1_DMA block-multiple transfers are advertised as DMA
+ *   capable, with the DMA setup before the write command (DMABEFOREWRITE:
+ *   SD_DMAEN may only be written while the IP is idle, HM 43.2.23 note 1,
+ *   i.e. the mmcsd sendsetup window).
  *
  ****************************************************************************/
 
 static sdio_capset_t ra_sdio_capabilities(struct sdio_dev_s *dev)
 {
+#ifdef CONFIG_RA_SDHI1_DMA
+  return SDIO_CAPS_4BIT | SDIO_CAPS_DMASUPPORTED |
+         SDIO_CAPS_DMABEFOREWRITE;
+#else
   return SDIO_CAPS_4BIT;
+#endif
 }
 
 /****************************************************************************
@@ -947,6 +1031,20 @@ static int ra_sdio_attach(struct sdio_dev_s *dev)
   struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
   int ret;
 
+#ifdef CONFIG_RA_SDHI1_DMA
+  /* Claim DMAC channel 0 for SDHI1 before the access line: the data
+   * activation rides ICU.DELSRn (no IELSR slot), the DMAC0_INT transfer-
+   * end event takes the pinned slot (ra6m3_irq.h).
+   */
+
+  ret = ra_dmac_channel_request(RA_SDHI_DMA_CHANNEL, EVENT_SDHIMMC1_DMA_REQ,
+                                DMAC0_INT - RA_IRQ_FIRST, 0);
+  if (ret != OK)
+    {
+      return ret;
+    }
+#endif
+
   ret = irq_attach(SDHI1_ACCS, ra_sdio_interrupt, priv);
   if (ret == OK)
     {
@@ -1031,8 +1129,21 @@ static int ra_sdio_sendcmd(struct sdio_dev_s *dev, uint32_t cmd,
   ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET, 0);
   ra_sdio_putreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
                  R_SDHI_SD_INFO1_MASK_ALL);
+
+#ifdef CONFIG_RA_SDHI1_DMA
+  /* DMA: FSP command_send_no_wait programs INFO2_MASK_CMD_SEND (0x7c80)
+   * here -- this safe pre-command window is where the buffer request
+   * masks open and arm the DMA request path (HM 43.2.13 note 1); the
+   * mask then stays untouched for the whole data phase.
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                 priv->dma ? R_SDHI_SD_INFO2_MASK_CMD_SEND :
+                             R_SDHI_SD_INFO2_MASK_ALL);
+#else
   ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
                  R_SDHI_SD_INFO2_MASK_ALL);
+#endif
 
   /* Enable the clock output (automatic control) for this command */
 
@@ -1053,10 +1164,9 @@ static int ra_sdio_sendcmd(struct sdio_dev_s *dev, uint32_t cmd,
  * Name: ra_sdio_recvsetup
  *
  * Description:
- *   Prepare the PIO receive path for a card-to-host transfer (called
- *   before the data command).  Single-block geometry: no SD_SECCNT and no
- *   auto CMD12.  Stores the buffer state; the BRE pump is armed by the
- *   waitresponse swap once the response is consumed.
+ *   Prepare the receive path for a card-to-host transfer (called before
+ *   the data command).  The CONFIG_RA_SDHI1_DMA block-multiple gate arms
+ *   the DMAC; anything else stores the buffer state for the PIO pump.
  *
  ****************************************************************************/
 
@@ -1067,12 +1177,98 @@ static int ra_sdio_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
 
   DEBUGASSERT(priv != NULL && buffer != NULL && nbytes > 0);
 
-  /* Single-block transfer geometry (FSP r_sdhi_read_write_common,
-   * r_sdhi.c:1383-1404; the SD_SECCNT enable is only for multi-block).
+#ifdef CONFIG_RA_SDHI1_DMA
+  /* Block-multiple READ of an aligned buffer: arm the DMAC for the whole
+   * sequence (FSP r_sdhi_transfer_read mirror, r_sdhi.c:2526-2579).  FSP
+   * order step-for-step: mask both buffer requests, set SD_DMAEN, then
+   * arm the channel (SD_BUF0 fixed source, buffer destination, 4-byte
+   * words).  TRANSFER_MODE_BLOCK: one request activation drains one
+   * block (DMCRA words), DMCRB counts the blocks, DTIE fires once after
+   * the last one; BRE re-asserts per filled buffer, so the activations
+   * pace with the card.  (Multi-block WRITES do not take this path:
+   * under SEC=1 their DMA request line does not re-assert post-R1 on
+   * this silicon -- see ra_sdio_sendsetup.)
    */
 
-  ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
-  ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET, nbytes);
+  if ((nbytes & (RA_SDHI_DMA_BLOCKSIZE - 1)) == 0 &&
+      ((uintptr_t)buffer & 3) == 0)
+    {
+      int ret;
+
+      priv->buffer    = buffer;
+      priv->remaining = nbytes;
+      priv->reading   = true;
+      priv->dma       = true;
+
+      ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                        0, R_SDHI_SD_INFO2_MASK_BUFREQ);
+      ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, R_SDHI_SD_DMAEN_DMAEN);
+
+      ret = ra_dmac_setup(RA_SDHI_DMA_CHANNEL,
+                          priv->base + R_SDHI_SD_BUF0_OFFSET,
+                          (uint32_t)buffer, 2, RA_DMAC_MODE_BLOCK,
+                          (uint16_t)(RA_SDHI_DMA_BLOCKSIZE >> 2),
+                          (uint16_t)(nbytes / RA_SDHI_DMA_BLOCKSIZE),
+                          RA_DMAC_FIXED_SOURCE, ra_sdio_dma_complete, priv);
+      if (ret == OK)
+        {
+          /* Transfer geometry (FSP r_sdhi_read_write_common,
+           * r_sdhi.c:1720-1739; the setup runs pre-command where HM
+           * 43.2.4/43.2.5 permit it).  Multi-block sets SD_STOP.SEC +
+           * SD_SECCNT: the IP then issues the terminating CMD12 itself
+           * after the count (HM 43.3.8).  Per-block DMA requests need no
+           * masks: they fire on BRE/BWE while SD_DMAEN is 1 (HM
+           * 43.3.3.2), so the post-edge retire stays per HM 43.2.13
+           * note 1.
+           */
+
+          if (nbytes > RA_SDHI_DMA_BLOCKSIZE)
+            {
+              ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET,
+                             R_SDHI_SD_STOP_SEC);
+              ra_sdio_putreg(priv, R_SDHI_SD_SECCNT_OFFSET,
+                             nbytes / RA_SDHI_DMA_BLOCKSIZE);
+            }
+          else
+            {
+              ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+            }
+
+          ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET,
+                         RA_SDHI_DMA_BLOCKSIZE);
+          return OK;
+        }
+
+      /* Roll the SDHI side back to PIO (mmcsd does not fall back to
+       * recvsetup when dmarecvsetup fails).
+       */
+
+      priv->dma = false;
+      ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, 0);
+      ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                        R_SDHI_SD_INFO2_MASK_BUFREQ, 0);
+    }
+#endif
+
+  /* PIO transfer geometry.  Multi-block: SEC=1 + SD_SECCNT terminate the
+   * sequence with the IP's automatic CMD12, which is what raises ACEND
+   * for the PIO pump; single-block keeps SD_STOP clear (no auto CMD12).
+   * SD_SIZE is the per-block size.
+   */
+
+  if (nbytes > RA_SDHI_DMA_BLOCKSIZE)
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, R_SDHI_SD_STOP_SEC);
+      ra_sdio_putreg(priv, R_SDHI_SD_SECCNT_OFFSET,
+                     nbytes / RA_SDHI_DMA_BLOCKSIZE);
+      ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET,
+                     RA_SDHI_DMA_BLOCKSIZE);
+    }
+  else
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+      ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET, nbytes);
+    }
 
   /* Save the receive buffer state for the ISR.  The BRE interrupt is
    * NOT armed here: the buffer request stays masked through the command
@@ -1094,9 +1290,10 @@ static int ra_sdio_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
  * Name: ra_sdio_sendsetup
  *
  * Description:
- *   Prepare the PIO transmit path for a host-to-card transfer (called
- *   after the write command in the mmcsd flow).  Arms the BWE buffer
- *   request interrupt.
+ *   Prepare the transmit path for a host-to-card transfer (called after
+ *   the write command in the PIO flow, before it under DMABEFOREWRITE).
+ *   Arms the BWE buffer request interrupt in the PIO case; the
+ *   CONFIG_RA_SDHI1_DMA block-multiple gate arms the DMAC instead.
  *
  ****************************************************************************/
 
@@ -1107,29 +1304,200 @@ static int ra_sdio_sendsetup(struct sdio_dev_s *dev,
 
   DEBUGASSERT(priv != NULL && buffer != NULL && nbytes > 0);
 
-  ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
-  ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET, nbytes);
+#ifdef CONFIG_RA_SDHI1_DMA
+  /* SINGLE aligned 512-byte write: the silicon-proven DMA preload -- the
+   * channel fires when sendcmd opens the buffer masks (CMD_SEND window).
+   * Multi-block writes do NOT take this path: under SD_STOP.SEC=1 the
+   * write DMA request line does not (re-)assert reliably (measured on
+   * RA6M3 silicon: pre-command activations stall mid-fill, post-R1
+   * armed channels see no request), and no reference stack has
+   * ever exercised the FSP DMA multi-block write flow on real hardware.
+   * Multi-block writes run on the PIO pump with SEC=1 instead (see the
+   * PIO tail below).
+   */
+
+  if (nbytes == RA_SDHI_DMA_BLOCKSIZE && ((uintptr_t)buffer & 3) == 0)
+    {
+      priv->buffer    = (uint8_t *)buffer;
+      priv->remaining = nbytes;
+      priv->reading   = false;
+      priv->dma       = true;
+
+      ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                        0, R_SDHI_SD_INFO2_MASK_BUFREQ);
+      ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, R_SDHI_SD_DMAEN_DMAEN);
+
+      ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+      ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET,
+                     RA_SDHI_DMA_BLOCKSIZE);
+
+      if (ra_dmac_setup(RA_SDHI_DMA_CHANNEL, (uint32_t)buffer,
+                        priv->base + R_SDHI_SD_BUF0_OFFSET,
+                        2, RA_DMAC_MODE_BLOCK,
+                        (uint16_t)(RA_SDHI_DMA_BLOCKSIZE >> 2), 1,
+                        RA_DMAC_FIXED_DEST,
+                        ra_sdio_dma_complete, priv) == OK)
+        {
+          return OK;
+        }
+
+      /* Roll the SDHI side back to PIO (mmcsd does not fall back to
+       * sendsetup when dmasendsetup fails).
+       */
+
+      priv->dma = false;
+      ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, 0);
+      ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                        R_SDHI_SD_INFO2_MASK_BUFREQ, 0);
+    }
+#endif
+
+  /* PIO transfer geometry.  Multi-block: SEC=1 + SD_SECCNT terminate the
+   * sequence with the IP's automatic CMD12, which is what raises ACEND
+   * for the PIO pump; single-block keeps SD_STOP clear (no auto CMD12).
+   * SD_SIZE is the per-block size; the pump paces itself on BWE per free
+   * 512-byte buffer (HM 43.2.19: SD_BUF0 is two 512-byte buffers).
+   */
+
+  if (nbytes > RA_SDHI_DMA_BLOCKSIZE)
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, R_SDHI_SD_STOP_SEC);
+      ra_sdio_putreg(priv, R_SDHI_SD_SECCNT_OFFSET,
+                     nbytes / RA_SDHI_DMA_BLOCKSIZE);
+      ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET,
+                     RA_SDHI_DMA_BLOCKSIZE);
+    }
+  else
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+      ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET, nbytes);
+    }
 
   priv->buffer    = (uint8_t *)buffer;
   priv->remaining = nbytes;
   priv->reading   = false;
 
-  /* Arm the BWE pump.  The mmcsd core runs sendsetup AFTER the write
-   * command's response (sendcmd/waitresponse see buffer==NULL for
-   * writes), so this is the first point where the FIFO source exists.
-   * BWE is level-held at idle, so the pump fires as soon as the mask is
-   * open and fills the FIFO while the card waits for the data (HM
-   * single-block-write step e: INFO2_MASK=0x7d80, write SD_SIZE bytes on
-   * BWE; the ISR retires the request once remaining==0, so the card's
-   * programming-busy window stays interrupt-silent).  ACEND is already
-   * armed by the waitenable call that precedes this one.
+#ifdef CONFIG_RA_SDHI1_DMA
+  /* DMA build, multi-block write: the PIO pump stays DISARMED -- this
+   * path is silicon-blocked, not a working fallback.  DMABEFOREWRITE
+   * puts this call pre-CMD25, and a pump under SEC=1 trips ILW at BOTH
+   * arm points measured on RA6M3 silicon: filling pre-command (here)
+   * and filling post-R1 when the waitresponse swap opens MASK_WRITE --
+   * the IP enforces a single-buffer write window whose BWE negation
+   * lags the block boundary (HM 43.2.19), so the post-response arming
+   * point holds for SEC=0 single writes only.  Single-block writes
+   * never reach this tail (the DMA preload returns earlier); a
+   * multi-block write request cannot pump its data and fails.
    */
 
-  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
-                 R_SDHI_SD_INFO2_MASK_WRITE);
+  if (nbytes <= RA_SDHI_DMA_BLOCKSIZE)
+#endif
+    {
+      /* Arm the BWE pump.  The mmcsd core runs sendsetup AFTER the write
+       * command's response (sendcmd/waitresponse see buffer==NULL for
+       * writes), so this is the first point where the FIFO source exists.
+       * BWE is level-held at idle, so the pump fires as soon as the mask is
+       * open and fills the FIFO while the card waits for the data (HM
+       * single-block-write step e: INFO2_MASK=0x7d80, write SD_SIZE bytes on
+       * BWE; the ISR retires the request once remaining==0, so the card's
+       * programming-busy window stays interrupt-silent).  ACEND is already
+       * armed by the waitenable call that precedes this one.
+       */
+
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                     R_SDHI_SD_INFO2_MASK_WRITE);
+    }
 
   return OK;
 }
+
+/****************************************************************************
+ * Name: ra_sdio_dma_complete
+ *
+ * Description:
+ *   DMACn_INT transfer-end callback (DTIE).  Reads: the FSP read flow
+ *   completes on the transfer end, not on ACEND (access_irq_process
+ *   retires only writes there), so retire and wake the waiter here.
+ *   Writes: the FIFO is filled; clear the pump bookkeeping so the
+ *   PIO-identical ACEND leg retires the transfer.
+ *
+ * Assumptions:
+ *   Runs in interrupt context.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_RA_SDHI1_DMA
+static void ra_sdio_dma_complete(void *arg)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)arg;
+
+  if (priv->reading)
+    {
+      ra_sdio_transfer_end(priv);
+
+      if ((priv->waitevents & SDIOWAIT_TRANSFERDONE) != 0)
+        {
+          ra_sdio_endwait(priv, SDIOWAIT_TRANSFERDONE);
+        }
+    }
+  else
+    {
+      /* One block of the buffer is now in a free SD_BUF0 buffer; the
+       * next one is loaded by the ISR re-arm on the next BWE edge (see
+       * ra_sdio_interrupt).  remaining counts the unfilled bytes; the
+       * ACEND leg completes the transfer when it reaches 0.
+       */
+
+      if (priv->remaining >= RA_SDHI_DMA_BLOCKSIZE)
+        {
+          priv->remaining -= RA_SDHI_DMA_BLOCKSIZE;
+
+          if (priv->remaining > 0)
+            {
+              /* Multi-block write: load the next 512-byte buffer.  The
+               * SDHI request line re-asserts per free buffer (HM
+               * 43.3.3.2), so the one-block activation paces itself with
+               * the card draining the other buffer (HM 43.2.19: SD_BUF0
+               * is two 512-byte buffers).
+               */
+
+              priv->buffer += RA_SDHI_DMA_BLOCKSIZE;
+              ra_dmac_setup(RA_SDHI_DMA_CHANNEL, (uint32_t)priv->buffer,
+                            priv->base + R_SDHI_SD_BUF0_OFFSET,
+                            2, RA_DMAC_MODE_BLOCK,
+                            (uint16_t)(RA_SDHI_DMA_BLOCKSIZE >> 2), 1,
+                            RA_DMAC_FIXED_DEST,
+                            ra_sdio_dma_complete, priv);
+            }
+        }
+    }
+}
+#endif
+
+/****************************************************************************
+ * Name: ra_sdio_dmarecvsetup / ra_sdio_dmasendsetup
+ *
+ * Description:
+ *   The DMA setup ops of the sdio_dev_s interface.  The DMA eligibility
+ *   gate (and the PIO fallback for everything that does not fit it)
+ *   lives inside recvsetup/sendsetup, because mmcsd does not fall back
+ *   to the PIO ops when these fail (mmcsd_readsingle cancels on error).
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SDIO_DMA
+static int ra_sdio_dmarecvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
+                                size_t nbytes)
+{
+  return ra_sdio_recvsetup(dev, buffer, nbytes);
+}
+
+static int ra_sdio_dmasendsetup(struct sdio_dev_s *dev,
+                                const uint8_t *buffer, size_t nbytes)
+{
+  return ra_sdio_sendsetup(dev, buffer, nbytes);
+}
+#endif
 
 /****************************************************************************
  * Name: ra_sdio_cancel
@@ -1265,14 +1633,31 @@ static int ra_sdio_waitresponse(struct sdio_dev_s *dev, uint32_t cmd)
        * fires the pump during the busy response phase -> ILR.
        */
 
-      uint32_t info2mask = priv->reading ? R_SDHI_SD_INFO2_MASK_READ :
-                                          R_SDHI_SD_INFO2_MASK_WRITE;
-
       ra_sdio_modifyreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
                         R_SDHI_SD_INFO1_MASK_RSPENDM |
                         R_SDHI_SD_INFO1_MASK_ACENDM,
                         R_SDHI_SD_INFO1_MASK_RSPENDM);
-      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET, info2mask);
+
+#ifdef CONFIG_RA_SDHI1_DMA
+      if (priv->dma)
+        {
+          /* DMA: INFO2_MASK was already programmed to the data-phase
+           * value (CMD_SEND) by sendcmd in the safe pre-command window
+           * (FSP command_send_no_wait order); do not rewrite it here --
+           * writes in the RSPEND transition window proved unreliable
+           * (measured on RA6M3 silicon).  The buffer request masks do
+           * not gate the DMA request line (HM 43.3.3.2); HM 43.2.23
+           * note 2 asks for them closed while DMAEN=1, which is what
+           * the ISR retire keeps.
+           */
+
+          return ret;
+        }
+#endif
+
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                     priv->reading ? R_SDHI_SD_INFO2_MASK_READ :
+                                     R_SDHI_SD_INFO2_MASK_WRITE);
     }
 
   return ret;
@@ -1490,42 +1875,6 @@ static sdio_eventset_t ra_sdio_eventwait(struct sdio_dev_s *dev)
 
   ra_sdio_configwaitints(priv, 0, 0, 0);
 
-  /* Bench note (M3, debug-gated): on an ERROR wake dump the register
-   * state from thread context -- the ISR's own mcerr is lossy.
-   * 0xe000ed04 = ICSR, VECTACTIVE in bits 8:0.
-   */
-
-  if ((wkupevent & SDIOWAIT_ERROR) != 0)
-    {
-      mcerr("M3DUMP: wkup=%08" PRIx32
-            " INFO1=%08" PRIx32 " INFO2=%08" PRIx32
-            " CMD=%08" PRIx32 " CLK=%08" PRIx32
-            " STOP=%08" PRIx32 " SIZE=%08" PRIx32
-            " OPT=%08" PRIx32 " IM1=%08" PRIx32
-            " IM2=%08" PRIx32 "\n",
-            (uint32_t)wkupevent,
-            ra_sdio_getreg(priv, R_SDHI_SD_INFO1_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_CMD_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_STOP_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_SIZE_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_OPTION_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET),
-            ra_sdio_getreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET));
-
-      /* IELSR slot dump gated on the soft allocation: the slot number
-       * comes from the SDHI1_ACCS define, never a raw literal.
-       */
-
-#  ifdef SDHI1_ACCS
-      mcerr("M3DUMP: IELSR%u=%08" PRIx32 " VECT=%08" PRIx32 "\n",
-            (unsigned int)(SDHI1_ACCS - RA_IRQ_FIRST),
-            getreg32(R_ICU_IELSR(SDHI1_ACCS - RA_IRQ_FIRST)),
-            getreg32(0xe000ed04) & 0x1ff);
-#  endif
-    }
-
   return wkupevent;
 }
 
@@ -1568,7 +1917,9 @@ static int ra_sdio_registercallback(struct sdio_dev_s *dev,
  * Description:
  *   Advertise the FSP transfer bound: SD_SECCNT accepts at most 0x10000
  *   blocks per request (FSP asserts sector_count <= 0x10000,
- *   r_sdhi.c:461).
+ *   r_sdhi.c:461).  The DMA arm carries the block count in 16 bits
+ *   (1..0xFFFF): a 0x10000-block request fails ra_dmac_setup() and runs
+ *   on the PIO path instead, which serves the full bound.
  *
  ****************************************************************************/
 

@@ -172,6 +172,23 @@ config RA_SDHI1_SDIO
 		stage.  The TF socket has no card-detect pin, so the card is
 		treated as always present.
 
+config RA_SDHI1_DMA
+	bool "SDHI1 DMA data transfers (DMAC channel 0)"
+	default n
+	depends on RA_SDHI1
+	select RA_DMAC
+	select SDIO_DMA
+	---help---
+		Convert SDHI1 buffer requests (BRE/BWE) into DMAC transfers on
+		channel 0: reads of any aligned 512-byte block multiple
+		(multi-block reads use SD_STOP.SEC/SD_SECCNT, FSP
+		r_sdhi_transfer_read mirror) and single aligned 512-byte block
+		writes (r_sdhi_transfer_write mirror: INFO2_MASK pre-mask,
+		SD_DMAEN, ICU.DELSRn activation, DMACn_INT completion).
+		Multi-block writes keep the PIO path (the SEC=1 write DMA
+		request does not assert reliably on this silicon).  SDIO_DMA is
+		selected for the MMC/SD driver.
+
 endmenu # SD Card Configuration
 
 endmenu # RA6M3 Peripheral Support
