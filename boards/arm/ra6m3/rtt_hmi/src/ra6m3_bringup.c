@@ -41,6 +41,12 @@
 #  include "ra_glcdc.h"
 #endif
 
+#ifdef CONFIG_RA_SDHI1_SDIO
+#  include <nuttx/mmcsd.h>
+#  include <nuttx/sdio.h>
+#  include "ra_sdio.h"
+#endif
+
 #include "rtt_hmi.h"
 
 /****************************************************************************
@@ -115,6 +121,25 @@ int rtt_hmi_bringup(void)
         }
     }
 #endif
+#endif
+
+#ifdef CONFIG_RA_SDHI1_SDIO
+  /* TF-card slot on SDHI1: register the block device at /dev/mmcsd0.
+   * The socket has no card-detect pin, so the card is treated as always
+   * present; mount the FAT volume manually from nsh ("mount -t vfat
+   * /dev/mmcsd0 <mnt>").
+   */
+
+  FAR struct sdio_dev_s *sdio = ra_sdio_initialize(1);
+
+  if (sdio == NULL)
+    {
+      syslog(LOG_ERR, "sdio: host init failed\n");
+    }
+  else if (mmcsd_slotinitialize(0, sdio) != OK)
+    {
+      syslog(LOG_ERR, "sdio: mmcsd register failed\n");
+    }
 #endif
 
   return OK;
