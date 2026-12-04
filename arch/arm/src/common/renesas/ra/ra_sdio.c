@@ -1,0 +1,1634 @@
+/****************************************************************************
+ * arch/arm/src/common/renesas/ra/ra_sdio.c
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.  The
+ * ASF licenses this file to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance with the
+ * License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+ * License for the specific language governing permissions and limitations
+ * under the License.
+ *
+ ****************************************************************************/
+
+/* SDHI host controller driver, shared by the RA families.  PIO-first: all
+ * data moves word-by-word through the single 32-bit SD_BUF0 FIFO port
+ * under control of the SD_INFO2.BRE/BWE buffer-request flags; SD_DMAEN is
+ * never set.  Everything that differs per family (channel count, register
+ * bases, module-stop bits, SD pin rows, functional clock) is data in one
+ * family table, assembled below from the family hardware headers.
+ *
+ * Register sequences follow the Renesas FSP r_sdhi driver (the de-facto
+ * HAL layer; file:line citations point at it).  Interrupt model (kinetis
+ * precedent): command responses complete through register polling in
+ * waitresponse, and the access interrupt carries only the data phase --
+ * SD_INFO2.BRE/BWE pump the FIFO and SD_INFO1.ACEND ends the transfer.
+ */
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+#include <nuttx/config.h>
+
+#include <stdint.h>
+#include <inttypes.h>
+#include <string.h>
+#include <errno.h>
+
+#include <nuttx/debug.h>
+#include <nuttx/arch.h>
+#include <nuttx/irq.h>
+#include <nuttx/clock.h>
+#include <nuttx/mutex.h>
+#include <nuttx/semaphore.h>
+#include <nuttx/wdog.h>
+#include <nuttx/wqueue.h>
+#include <nuttx/sdio.h>
+#include <nuttx/mmcsd.h>
+#include <arch/board/board.h>
+
+#include "arm_internal.h"
+#include "chip.h"
+#include "ra_gpio.h"
+#include "ra_sdio.h"
+#include "ra_icu.h"
+#include "hardware/ra_sdhi.h"
+#include "hardware/ra_icu.h"
+#include "hardware/ra_mstp.h"
+#include "hardware/ra_system.h"
+
+#ifdef CONFIG_RA6M3_FAMILY
+#  include "hardware/ra6m3_sdhi.h"
+#endif
+
+#ifdef CONFIG_RA_SDHI
+
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+#ifdef CONFIG_RA6M3_FAMILY
+#  define RA_SDHI_CHANNELS   RA6M3_SDHI_CHANNELS
+#endif
+
+/* SD clock targets.  Identification: 400 kHz cap.  Transfer: the SD
+ * default-speed cap of 25 MHz; with PCLKA = 120 MHz the first legal
+ * divisor /4 (30 MHz) exceeds it, so the driver settles on /8 = 15 MHz.
+ * High speed is intentionally not advertised in this M-stage.
+ */
+
+#define RA_SDHI_DEFAULT_SPEED_MAX_HZ  (25000000U)
+
+/* Response poll window: long enough for a 136-bit response plus internal
+ * delays at the identification clock.
+ */
+
+#define RA_SDHI_CMDTIMEOUT MSEC2TICK(100)
+
+/****************************************************************************
+ * Private Types
+ ****************************************************************************/
+
+/* This structure represents the state of one SDHI channel.  The embedded
+ * struct sdio_dev_s is the first member so the ops callbacks can recover
+ * the channel state from the interface pointer.
+ */
+
+struct ra_sdio_dev_s
+{
+  struct sdio_dev_s dev;              /* Standard, base SDIO interface */
+
+  /* Event support */
+
+  sem_t              waitsem;         /* Implements event waiting */
+  sdio_eventset_t    waitevents;      /* Set of events to be waited for */
+  volatile sdio_eventset_t wkupevent; /* The event that caused the wakeup */
+  struct wdog_s      waitwdog;        /* Watchdog that handles event timeouts */
+
+  /* Card state (the slot has no card-detect pin: always present) */
+
+  sdio_statset_t     cdstatus;        /* Card status */
+
+  /* Callback support (no card-detect source: stored, never fired) */
+
+  sdio_eventset_t    cbevents;        /* Set of events that cause callbacks */
+  worker_t           callback;        /* Registered callback function */
+  void              *cbarg;           /* Registered callback argument */
+
+  /* PIO data transfer support */
+
+  uint8_t           *buffer;          /* Current R/W buffer (byte pointer) */
+  size_t             remaining;       /* Bytes remaining in the transfer */
+  bool               reading;         /* True: card-to-host transfer */
+  bool               appcmd;          /* True: next command is an ACMD */
+
+  /* Channel description, filled from the family table */
+
+  uint8_t            channel;         /* SDHI channel number */
+  uint32_t           base;            /* Base address of SDHI registers */
+  uint32_t           mstp_mask;       /* Module stop bit */
+  uint32_t           pclk;            /* Functional clock (PCLKA), Hz */
+  uint8_t            min_div_shift;   /* Smallest SD_CLK_CTRL divisor shift */
+};
+
+/****************************************************************************
+ * Private Function Prototypes
+ ****************************************************************************/
+
+static void ra_sdio_eventtimeout(wdparm_t arg);
+static void ra_sdio_endwait(struct ra_sdio_dev_s *priv,
+                            sdio_eventset_t wkupevent);
+static void ra_sdio_configwaitints(struct ra_sdio_dev_s *priv,
+                                   uint32_t waitmasks,
+                                   sdio_eventset_t waitevents,
+                                   sdio_eventset_t wkupevent);
+static void ra_sdio_transfer_end(struct ra_sdio_dev_s *priv);
+static int  ra_sdio_interrupt(int irq, void *context, void *arg);
+
+static void ra_sdio_reset(struct sdio_dev_s *dev);
+static sdio_capset_t ra_sdio_capabilities(struct sdio_dev_s *dev);
+static sdio_statset_t ra_sdio_status(struct sdio_dev_s *dev);
+static void ra_sdio_widebus(struct sdio_dev_s *dev, bool enable);
+static void ra_sdio_clock(struct sdio_dev_s *dev, enum sdio_clock_e rate);
+static int  ra_sdio_attach(struct sdio_dev_s *dev);
+static int  ra_sdio_sendcmd(struct sdio_dev_s *dev, uint32_t cmd,
+                            uint32_t arg);
+static int  ra_sdio_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
+                              size_t nbytes);
+static int  ra_sdio_sendsetup(struct sdio_dev_s *dev,
+                              const uint8_t *buffer, size_t nbytes);
+static int  ra_sdio_cancel(struct sdio_dev_s *dev);
+static int  ra_sdio_waitresponse(struct sdio_dev_s *dev, uint32_t cmd);
+static int  ra_sdio_recvshortcrc(struct sdio_dev_s *dev, uint32_t cmd,
+                                 uint32_t *rshort);
+static int  ra_sdio_recvlong(struct sdio_dev_s *dev, uint32_t cmd,
+                             uint32_t rlong[4]);
+static int  ra_sdio_recvshort(struct sdio_dev_s *dev, uint32_t cmd,
+                              uint32_t *rshort);
+static int  ra_sdio_recvnotimpl(struct sdio_dev_s *dev, uint32_t cmd,
+                                uint32_t *rnotimpl);
+static void ra_sdio_waitenable(struct sdio_dev_s *dev,
+                               sdio_eventset_t eventset, uint32_t timeout);
+static sdio_eventset_t ra_sdio_eventwait(struct sdio_dev_s *dev);
+#ifdef CONFIG_SCHED_WORKQUEUE
+static void ra_sdio_callbackenable(struct sdio_dev_s *dev,
+                                   sdio_eventset_t eventset);
+#endif
+#ifdef CONFIG_SCHED_HPWORK
+static int  ra_sdio_registercallback(struct sdio_dev_s *dev,
+                                     worker_t callback, void *arg);
+#endif
+static size_t ra_sdio_maxrequest(struct sdio_dev_s *dev);
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+/* SDIO device interface (the struct is itself the vtable; it is copied
+ * into the channel state at initialization, the rzv2h_sdio.c idiom).
+ */
+
+static const struct sdio_dev_s g_sdioops =
+{
+  .reset            = ra_sdio_reset,
+  .capabilities     = ra_sdio_capabilities,
+  .status           = ra_sdio_status,
+  .widebus          = ra_sdio_widebus,
+  .clock            = ra_sdio_clock,
+  .attach           = ra_sdio_attach,
+  .sendcmd          = ra_sdio_sendcmd,
+  .recvsetup        = ra_sdio_recvsetup,
+  .sendsetup        = ra_sdio_sendsetup,
+  .cancel           = ra_sdio_cancel,
+  .waitresponse     = ra_sdio_waitresponse,
+  .recv_r1          = ra_sdio_recvshortcrc,
+  .recv_r2          = ra_sdio_recvlong,
+  .recv_r3          = ra_sdio_recvshort,
+  .recv_r4          = ra_sdio_recvnotimpl,
+  .recv_r5          = ra_sdio_recvnotimpl,
+  .recv_r6          = ra_sdio_recvshortcrc,
+  .recv_r7          = ra_sdio_recvshort,
+  .waitenable       = ra_sdio_waitenable,
+  .eventwait        = ra_sdio_eventwait,
+#if defined(CONFIG_SCHED_WORKQUEUE) && defined(CONFIG_SCHED_HPWORK)
+  .callbackenable   = ra_sdio_callbackenable,
+  .registercallback = ra_sdio_registercallback,
+#endif
+  .maxrequest       = ra_sdio_maxrequest
+};
+
+#ifdef CONFIG_RA6M3_FAMILY
+
+/* RA6M3 family table.  Functional clock: PCLKA (BSP_FEATURE_SDHI_CLOCK,
+ * bsp_feature.h:521); the SD clock divisor lives in SD_CLK_CTRL.CLKSEL.
+ * Channel facts: 2 channels (BSP_FEATURE_SDHI_VALID_CHANNEL_MASK = 0x03),
+ * MSTPCRC bit = 1<<(12-channel).  Only SDHI1 has routed pads on the
+ * reference wiring (P500-505); channel 0 stays at the none-sentinel.
+ */
+
+static const uint32_t g_ra6m3_sdhi_bases[RA6M3_SDHI_CHANNELS] =
+{
+  R_SDHI0_BASE, R_SDHI1_BASE
+};
+
+static const uint32_t g_ra6m3_sdhi_mstp[RA6M3_SDHI_CHANNELS] =
+{
+  R_MSTP_MSTPCRC_SDHI0, R_MSTP_MSTPCRC_SDHI1
+};
+
+static const struct ra_sdhi_pins_s g_ra6m3_sdhi_pins[RA6M3_SDHI_CHANNELS] =
+{
+  {
+    RA_SDHI_PIN_NONE, RA_SDHI_PIN_NONE, RA_SDHI_PIN_NONE,
+    RA_SDHI_PIN_NONE, RA_SDHI_PIN_NONE, RA_SDHI_PIN_NONE
+  },
+  {
+    GPIO_SDHI1_CLK, GPIO_SDHI1_CMD,
+    GPIO_SDHI1_DAT0, GPIO_SDHI1_DAT1, GPIO_SDHI1_DAT2, GPIO_SDHI1_DAT3
+  }
+};
+
+static const struct ra_sdhi_family_s g_ra_sdhi_family =
+{
+  .nchannels     = RA6M3_SDHI_CHANNELS,
+  .valid_mask    = RA6M3_SDHI_VALID_MASK,
+  .pclk          = RA_PCKA_FREQUENCY,
+  .min_div_shift = 1,               /* BSP_FEATURE_SDHI_MIN_CLOCK_DIVISION_SHIFT */
+  .bases         = g_ra6m3_sdhi_bases,
+  .mstp_masks    = g_ra6m3_sdhi_mstp,
+  .pins          = g_ra6m3_sdhi_pins
+};
+
+#endif /* CONFIG_RA6M3_FAMILY */
+
+/* One state struct per SDHI channel */
+
+static struct ra_sdio_dev_s g_sdiodev[RA_SDHI_CHANNELS];
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: ra_sdio_putreg / ra_sdio_getreg / ra_sdio_modifyreg
+ *
+ * Description:
+ *   SDHI register accessors (32-bit; the CMSIS R_SDHI0_Type members are
+ *   32-bit words, R7FA6M3AH.h:14968+).
+ *
+ ****************************************************************************/
+
+static void ra_sdio_putreg(struct ra_sdio_dev_s *priv, uint32_t offset,
+                           uint32_t value)
+{
+  putreg32(value, priv->base + offset);
+}
+
+static uint32_t ra_sdio_getreg(struct ra_sdio_dev_s *priv, uint32_t offset)
+{
+  return getreg32(priv->base + offset);
+}
+
+static void ra_sdio_modifyreg(struct ra_sdio_dev_s *priv, uint32_t offset,
+                              uint32_t clearbits, uint32_t setbits)
+{
+  modifyreg32(priv->base + offset, clearbits, setbits);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_module_start / ra_sdio_module_stop
+ *
+ * Description:
+ *   Release/re-enter module stop for the SDHI channel, guarded by the PRCR
+ *   write key (the ra_pwm.c idiom).
+ *
+ ****************************************************************************/
+
+static void ra_sdio_module_start(struct ra_sdio_dev_s *priv)
+{
+  putreg16(R_SYSTEM_PRCR_PRKEY_VALUE | R_SYSTEM_PRCR_PRC1, R_SYSTEM_PRCR);
+  modifyreg32(R_MSTP_MSTPCRC, priv->mstp_mask, 0);
+  putreg16(R_SYSTEM_PRCR_PRKEY_VALUE, R_SYSTEM_PRCR);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_clkrate_set
+ *
+ * Description:
+ *   Set the SD clock to the largest divisor whose rate is at or below the
+ *   requested maximum (FSP r_sdhi_max_clock_rate_set, r_sdhi.c:1185-1233).
+ *   The CLKSEL encoding for the divisor 2^shift is (1 << shift) >> 2.  The
+ *   register write must wait for SD_INFO2.SD_CLK_CTRLEN: the divisor is
+ *   writable only 8 SD clock cycles after a command sequence completes.
+ *
+ * Returned Value:
+ *   Zero on success; -EINVAL if no legal divisor is slow enough.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_clkrate_set(struct ra_sdio_dev_s *priv, uint32_t max_hz)
+{
+  uint32_t shift;
+
+  for (shift = priv->min_div_shift;
+       shift <= R_SDHI_MAX_CLOCK_DIV_SHIFT;
+       shift++)
+    {
+      if ((priv->pclk >> shift) > max_hz)
+        {
+          continue;
+        }
+
+      /* Wait for the divisor write window (up to 8 x 512 accesses) */
+
+      uint32_t tries = R_SDHI_CLKCTRLEN_TRIES;
+
+      while (tries-- > 0)
+        {
+          uint32_t clkctrl;
+
+          if ((ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
+               R_SDHI_SD_INFO2_CLKCTRLEN) == 0)
+            {
+              continue;
+            }
+
+          /* Keep the automatic-clock-control setting, enable the output,
+           * and install the divisor.
+           */
+
+          clkctrl = ra_sdio_getreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET);
+          ra_sdio_putreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET,
+                         ((1u << shift) >> 2) |
+                         (clkctrl & R_SDHI_SD_CLK_CTRL_CLKCTRLEN) |
+                         R_SDHI_SD_CLK_CTRL_CLKEN);
+          return OK;
+        }
+
+      break;
+    }
+
+  mcerr("ERROR: no divisor for %lu Hz at PCLKA %lu Hz\n",
+        (unsigned long)max_hz, (unsigned long)priv->pclk);
+  return -EINVAL;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_wait_for_device
+ *
+ * Description:
+ *   Wait until the card releases DAT0 (SD_INFO2.SDD0MON high and CBSY
+ *   low) before starting a command (FSP r_sdhi_wait_for_device,
+ *   r_sdhi.c:1557-1571).
+ *
+ * Returned Value:
+ *   Zero on success; -EBUSY after the busy timeout.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_wait_for_device(struct ra_sdio_dev_s *priv)
+{
+  uint32_t timeout = R_SDHI_BUSY_TIMEOUT_US;
+
+  while ((ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
+          (R_SDHI_SD_INFO2_SDD0MON | R_SDHI_SD_INFO2_CBSY)) !=
+         R_SDHI_SD_INFO2_SDD0MON)
+    {
+      if (timeout-- == 0)
+        {
+          return -EBUSY;
+        }
+
+      up_udelay(1);
+    }
+
+  return OK;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_receive
+ *
+ * Description:
+ *   Drain the buffer FIFO into the PIO receive buffer.  SD_INFO2.BRE is
+ *   level-held while unread data sits in the buffer and clears itself when
+ *   the last word is read; each iteration therefore moves exactly one word
+ *   of real data (the rzv2h_receive idiom).
+ *
+ ****************************************************************************/
+
+static void ra_sdio_receive(struct ra_sdio_dev_s *priv)
+{
+  uint8_t *buffer    = priv->buffer;
+  size_t   remaining = priv->remaining;
+
+  while (remaining > 0 &&
+         (ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
+          R_SDHI_SD_INFO2_BRE) != 0)
+    {
+      uint32_t word  = ra_sdio_getreg(priv, R_SDHI_SD_BUF0_OFFSET);
+      size_t   chunk = remaining < sizeof(uint32_t) ?
+                       remaining : sizeof(uint32_t);
+
+      if (((uintptr_t)buffer & 3) == 0 &&
+          remaining >= sizeof(uint32_t))
+        {
+          /* Keep the full-word copy size constant for aligned buffers */
+
+          memcpy(buffer, &word, sizeof(uint32_t));
+          buffer    += sizeof(uint32_t);
+          remaining -= sizeof(uint32_t);
+        }
+      else
+        {
+          memcpy(buffer, &word, chunk);
+          buffer    += chunk;
+          remaining -= chunk;
+        }
+    }
+
+  priv->buffer    = buffer;
+  priv->remaining = remaining;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_transmit
+ *
+ * Description:
+ *   Fill the buffer FIFO from the PIO transmit buffer.  SD_INFO2.BWE is
+ *   level-held while the buffer can accept data and clears itself when it
+ *   is full; the loop refills as the card consumes.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_transmit(struct ra_sdio_dev_s *priv)
+{
+  uint8_t *buffer    = priv->buffer;
+  size_t   remaining = priv->remaining;
+
+  while (remaining > 0 &&
+         (ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
+          R_SDHI_SD_INFO2_BWE) != 0)
+    {
+      uint32_t word  = 0;
+      size_t   chunk = remaining < sizeof(uint32_t) ?
+                       remaining : sizeof(uint32_t);
+
+      memcpy(&word, buffer, chunk);
+      ra_sdio_putreg(priv, R_SDHI_SD_BUF0_OFFSET, word);
+
+      buffer    += chunk;
+      remaining -= chunk;
+    }
+
+  priv->buffer    = buffer;
+  priv->remaining = remaining;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_transfer_end
+ *
+ * Description:
+ *   Retire the PIO transfer: drop the buffer state and re-mask the buffer
+ *   request flags.  Called from the ISR when the transfer completes or
+ *   errors out.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_transfer_end(struct ra_sdio_dev_s *priv)
+{
+  priv->buffer    = NULL;
+  priv->remaining = 0;
+  priv->reading   = false;
+
+  ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                    0, R_SDHI_SD_INFO2_MASK_BUFREQ);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_configwaitints
+ *
+ * Description:
+ *   Atomically store the wait state and program the SD_INFO1_MASK
+ *   response/access-end interrupt masks (the kinetis_configwaitints
+ *   idiom; the SDHI mask register has no separate enable register, a mask
+ *   bit written 0 is the enable).
+ *
+ ****************************************************************************/
+
+static void ra_sdio_configwaitints(struct ra_sdio_dev_s *priv,
+                                   uint32_t waitmasks,
+                                   sdio_eventset_t waitevents,
+                                   sdio_eventset_t wkupevent)
+{
+  irqstate_t flags;
+
+  flags = enter_critical_section();
+  priv->waitevents = waitevents;
+  priv->wkupevent  = wkupevent;
+  ra_sdio_modifyreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
+                    R_SDHI_SD_INFO1_MASK_RSPENDM |
+                    R_SDHI_SD_INFO1_MASK_ACENDM,
+                    waitmasks);
+  leave_critical_section(flags);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_endwait
+ *
+ * Description:
+ *   Terminate an event wait: cancel the watchdog, disarm the wait
+ *   interrupts, and wake the waiting task.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_endwait(struct ra_sdio_dev_s *priv,
+                            sdio_eventset_t wkupevent)
+{
+  /* Cancel the watchdog timeout */
+
+  wd_cancel(&priv->waitwdog);
+
+  /* Disable event-related interrupts and store the wakeup event */
+
+  ra_sdio_configwaitints(priv, 0, 0, wkupevent);
+
+  /* Wake up the waiting thread */
+
+  nxsem_post(&priv->waitsem);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_eventtimeout
+ *
+ * Description:
+ *   The watchdog timeout set when the event wait started expired without
+ *   any waited-for event occurring.
+ *
+ * Assumptions:
+ *   Called from the timer interrupt level.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_eventtimeout(wdparm_t arg)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)arg;
+
+  DEBUGASSERT((priv->waitevents & SDIOWAIT_TIMEOUT) != 0);
+
+  if ((priv->waitevents & SDIOWAIT_TIMEOUT) != 0)
+    {
+      mcerr("ERROR: Timeout: waitevents=%02x\n", priv->waitevents);
+      ra_sdio_endwait(priv, SDIOWAIT_TIMEOUT);
+    }
+}
+
+/****************************************************************************
+ * Name: ra_sdio_interrupt
+ *
+ * Description:
+ *   SDHI access interrupt handler (the FSP sdhimmc_accs_isr role).  The
+ *   single ACCS event line carries SD_INFO1 response/access-end events,
+ *   SD_INFO2 buffer requests (PIO pump) and error flags.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_interrupt(int irq, void *context, void *arg)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)arg;
+  uint32_t info1;
+  uint32_t info2;
+  uint32_t processed1;
+  uint32_t processed2;
+  uint32_t wkupevent = 0;
+
+  /* Service the PIO pump first: the buffer request flags are level-held,
+   * the pump loops until they self-clear or the transfer runs dry.
+   */
+
+  info2 = ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET);
+
+  /* Pump only when the IP is not in an illegal/broken state: touching
+   * SD_BUF0 while ILR/ILW/ILA is latched compounds the abort (FSP
+   * access_irq_process lets its error path retire the transfer).
+   */
+
+  if (priv->buffer != NULL && priv->remaining > 0 &&
+      (info2 & (R_SDHI_SD_INFO2_ILR | R_SDHI_SD_INFO2_ILW |
+                R_SDHI_SD_INFO2_ILA)) == 0)
+    {
+      if (priv->reading)
+        {
+          if ((info2 & R_SDHI_SD_INFO2_BRE) != 0)
+            {
+              ra_sdio_receive(priv);
+            }
+        }
+      else if ((info2 & R_SDHI_SD_INFO2_BWE) != 0)
+        {
+          ra_sdio_transmit(priv);
+        }
+
+      /* Every byte moved: retire the buffer request.  The flag is level-
+       * held while the buffer has room/data, so leaving it armed would
+       * re-fire the access event until ACEND (e.g. for the whole write-
+       * busy window after the FIFO has been filled).
+       */
+
+      if (priv->remaining == 0)
+        {
+          ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                            0, R_SDHI_SD_INFO2_MASK_BUFREQ);
+        }
+    }
+  else
+    {
+      /* No pump ran: the transfer is retired (buffer==NULL, e.g. after
+       * ACEND or after the error abort) or the IP is in an illegal
+       * state (the error path below retires it).  Retire the buffer
+       * request here too: the SD_STOP abort resets the mask registers
+       * to their defaults (BRE/BWE armed) asynchronously, so the
+       * entries AFTER the abort must re-mask or the level flag loops
+       * the event line forever with nothing to pump.
+       */
+
+      ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                        0, R_SDHI_SD_INFO2_MASK_BUFREQ);
+    }
+
+  /* Re-read and clear every processed flag (a flag clears on writing 0 to
+   * its bit position, the FSP access_irq_process convention).  Flags whose
+   * mask is closed belong to the poll side (waitresponse / RECVRx) and
+   * must survive: only clear the flags this entry was allowed to see.
+   * The buffer request flags are NOT clearable at all: they are level-
+   * held status, retired by the pump + the masks, not by a write.
+   */
+
+  info1 = ra_sdio_getreg(priv, R_SDHI_SD_INFO1_OFFSET);
+  info2 = ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET);
+
+  processed1 = info1 & (R_SDHI_SD_INFO1_RSPEND | R_SDHI_SD_INFO1_ACEND) &
+               ~ra_sdio_getreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET);
+  processed2 = info2 & R_SDHI_SD_INFO2_ERROR_MASK &
+               ~ra_sdio_getreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET);
+  if (processed1 != 0)
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO1_OFFSET, ~processed1);
+    }
+
+  if (processed2 != 0)
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET, ~processed2);
+    }
+
+  /* PIO transfer complete: every byte has been pumped and the card
+   * finished the block.  For reads ACEND can precede the final FIFO
+   * drain, hence the remaining==0 condition.
+   */
+
+  if (priv->buffer != NULL && priv->remaining == 0 &&
+      (processed1 & R_SDHI_SD_INFO1_ACEND) != 0)
+    {
+      ra_sdio_transfer_end(priv);
+      wkupevent |= SDIOWAIT_TRANSFERDONE;
+    }
+
+  /* Hardware error flags abort any transfer in progress (FSP
+   * access_irq_process, r_sdhi.c:1091-1099).
+   */
+
+  if ((processed2 & R_SDHI_SD_INFO2_ERROR_MASK) != 0)
+    {
+      mcerr("ERROR: SDHI%u INFO2 flags: %08" PRIx32 "\n",
+            priv->channel, processed2 & R_SDHI_SD_INFO2_ERROR_MASK);
+
+      if (priv->buffer != NULL)
+        {
+          ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, R_SDHI_SD_STOP_STP);
+          ra_sdio_transfer_end(priv);
+          wkupevent |= SDIOWAIT_TRANSFERDONE;
+        }
+
+      wkupevent |= SDIOWAIT_ERROR;
+      if ((processed2 & (R_SDHI_SD_INFO2_RSPTO | R_SDHI_SD_INFO2_DTO)) != 0)
+        {
+          wkupevent |= SDIOWAIT_TIMEOUT;
+        }
+    }
+
+  /* Command completion: wake a thread that asked to wait for the response
+   * phase through waitenable (mmcsd normally polls instead).
+   */
+
+  if ((processed1 & R_SDHI_SD_INFO1_RSPEND) != 0 &&
+      (priv->waitevents &
+       (SDIOWAIT_CMDDONE | SDIOWAIT_RESPONSEDONE)) != 0)
+    {
+      ra_sdio_endwait(priv, SDIOWAIT_RESPONSEDONE | wkupevent);
+      ra_clear_ir(irq);
+      return OK;
+    }
+
+  /* Wake the data-phase waiter */
+
+  if (wkupevent != 0 && (priv->waitevents & wkupevent) != 0)
+    {
+      ra_sdio_endwait(priv, wkupevent);
+    }
+
+  ra_clear_ir(irq);
+  return OK;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_reset
+ *
+ * Description:
+ *   Reset the SDHI channel: module clock on, software reset, FSP hw_cfg
+ *   defaults, 1-bit bus at the identification clock, pads muxed (FSP
+ *   r_sdhi_hw_cfg, r_sdhi.c:1244-1273).
+ *
+ ****************************************************************************/
+
+static void ra_sdio_reset(struct sdio_dev_s *dev)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  const struct ra_sdhi_pins_s *pins;
+
+  /* Enable clock to the SDHI module */
+
+  ra_sdio_module_start(priv);
+
+  /* Software reset of the SD interface unit */
+
+  ra_sdio_putreg(priv, R_SDHI_SOFT_RST_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SOFT_RST_OFFSET, R_SDHI_SOFT_RST_SDRST);
+
+  /* FSP hw_cfg defaults: automatic clock control off, no SDIO mode, PIO
+   * (no DMA), CRC checks on, no byte swapping.
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET,
+                 R_SDHI_SD_CLK_CTRL_DEFAULT);
+  ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SDIF_MODE_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_EXT_SWAP_OFFSET, 0);
+
+  /* Identification clock (400 kHz cap) and 1-bit bus */
+
+  ra_sdio_clkrate_set(priv, R_SDHI_INIT_MAX_CLOCK_HZ);
+  ra_sdio_putreg(priv, R_SDHI_SD_OPTION_OFFSET,
+                 R_SDHI_SD_OPTION_DEFAULT |
+                 R_SDHI_SD_OPTION_WIDTH_1BIT);
+
+  /* Mask every SD_INFO1 source (FSP open does the same with
+   * SDHI_PRV_SD_INFO1_MASK_MASK_ALL, r_sdhi.c:355).  Seeding
+   * INFO2_MASK_CMD_SEND here mirrors FSP's per-command write in
+   * command_send_no_wait (r_sdhi.c:1140) -- NOT hw_cfg/open; its bits
+   * 8/9 arm BRE/BWE, so one benign spurious ISR entry can follow
+   * attach until the first sendcmd re-masks with INFO2_MASK_ALL.
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
+                 R_SDHI_SD_INFO1_MASK_ALL);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                 R_SDHI_SD_INFO2_MASK_CMD_SEND);
+
+  /* Clear any latched flags */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET, 0);
+
+  /* Mux the routed pads to their SDHI function; the 1 ms delay below
+   * supplies the 74 SD clocks with CMD high the card needs after power
+   * up (SD spec 6.4.1.1, FSP r_sdhi.c:1265-1267).
+   */
+
+  pins = &g_ra_sdhi_family.pins[priv->channel];
+  if (pins->clk.port != PORT_INVALID)
+    {
+      ra_configgpio(pins->clk);
+      ra_configgpio(pins->cmd);
+      ra_configgpio(pins->dat0);
+      ra_configgpio(pins->dat1);
+      ra_configgpio(pins->dat2);
+      ra_configgpio(pins->dat3);
+    }
+
+  up_udelay(1000);
+
+  /* Reset state data */
+
+  priv->waitevents = 0;
+  priv->wkupevent  = 0;
+  priv->buffer     = NULL;
+  priv->remaining  = 0;
+  priv->reading    = false;
+  priv->appcmd     = false;
+
+  wd_cancel(&priv->waitwdog);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_capabilities
+ *
+ * Description:
+ *   Get capabilities of the SDIO driver.  PIO-only M-stage: 4-bit bus, no
+ *   DMA and no SD high speed advertised yet.
+ *
+ ****************************************************************************/
+
+static sdio_capset_t ra_sdio_capabilities(struct sdio_dev_s *dev)
+{
+  return SDIO_CAPS_4BIT;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_status
+ *
+ * Description:
+ *   Get SDIO status.  The socket has no card-detect switch (M0 recon
+ *   open question 1), so the card is always reported present and never
+ *   write protected.
+ *
+ ****************************************************************************/
+
+static sdio_statset_t ra_sdio_status(struct sdio_dev_s *dev)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  return priv->cdstatus;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_widebus
+ *
+ * Description:
+ *   Called after ACMD6 changes the card bus width; program the host side
+ *   in SD_OPTION (FSP r_sdhi_bus_width_set, r_sdhi.c:1976-1987: the
+ *   width field encodes 4 for the 1-bit bus and 0 for 4-bit).
+ *
+ ****************************************************************************/
+
+static void ra_sdio_widebus(struct sdio_dev_s *dev, bool enable)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  uint32_t width;
+
+  width = enable ? R_SDHI_SD_OPTION_WIDTH_4BIT :
+                   R_SDHI_SD_OPTION_WIDTH_1BIT;
+  ra_sdio_modifyreg(priv, R_SDHI_SD_OPTION_OFFSET,
+                    R_SDHI_SD_OPTION_WIDTH_MASK,
+                    width);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_clock
+ *
+ * Description:
+ *   Enable/disable SD clocking per the upper-half phase (identification,
+ *   transfer, disabled).  High speed is not advertised, so the HS enum is
+ *   served at the default-speed rate.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_clock(struct sdio_dev_s *dev, enum sdio_clock_e rate)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  switch (rate)
+    {
+      default:
+      case CLOCK_SDIO_DISABLED:       /* Clock is disabled */
+        {
+          ra_sdio_modifyreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET,
+                            R_SDHI_SD_CLK_CTRL_CLKEN |
+                            R_SDHI_SD_CLK_CTRL_CLKCTRLEN, 0);
+          return;
+        }
+
+      case CLOCK_IDMODE:              /* Initial ID mode clocking (<400kHz) */
+        {
+          ra_sdio_clkrate_set(priv, R_SDHI_INIT_MAX_CLOCK_HZ);
+          return;
+        }
+
+      case CLOCK_MMC_TRANSFER:        /* MMC normal operation clocking */
+      case CLOCK_SD_TRANSFER_1BIT:    /* SD narrow transfer clocking */
+      case CLOCK_SD_TRANSFER_4BIT:    /* SD wide transfer clocking */
+      case CLOCK_SD_TRANSFER_4BIT_HS: /* Not advertised: default speed */
+        {
+          ra_sdio_clkrate_set(priv, RA_SDHI_DEFAULT_SPEED_MAX_HZ);
+          return;
+        }
+    }
+}
+
+/****************************************************************************
+ * Name: ra_sdio_attach
+ *
+ * Description:
+ *   Attach the SDHI access interrupt (IELSR slot soft-allocated in the
+ *   family irq header) and enable it at the NVIC.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_attach(struct sdio_dev_s *dev)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  int ret;
+
+  ret = irq_attach(SDHI1_ACCS, ra_sdio_interrupt, priv);
+  if (ret == OK)
+    {
+      /* Route the access event into the soft-allocated IELSR slot and
+       * enable it (the ra_glcdc_initialize idiom).
+       */
+
+      putreg32(EVENT_SDHIMMC1_ACCS, R_ICU_IELSR(SDHI1_ACCS - RA_IRQ_FIRST));
+
+      /* Keep every source masked here; the send/recv setup paths and
+       * waitenable arm exactly what the pending phase needs.
+       */
+
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
+                     R_SDHI_SD_INFO1_MASK_ALL);
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                     R_SDHI_SD_INFO2_MASK_CMD_SEND);
+      up_enable_irq(SDHI1_ACCS);
+    }
+
+  return ret;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_sendcmd
+ *
+ * Description:
+ *   Send the SD command (FSP r_sdhi_command_send_no_wait, r_sdhi.c:1127-
+ *   1150).  RSPTP=0 normal mode: the response type auto-decodes from
+ *   ACMD+CMDIDX, so only the index and the ACMD branch go into SD_CMD.
+ *   The mmcsd stack always issues CMD55 immediately before an application
+ *   command; track that to select the ACMD branch of the decode table.
+ *
+ *   Response completion stays on the poll path (waitresponse), so the
+ *   RSPEND interrupt stays masked here and the pending transfer-phase
+ *   masks (ACEND from waitenable, BRE/BWE from recv/sendsetup) are left
+ *   untouched.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_sendcmd(struct sdio_dev_s *dev, uint32_t cmd,
+                           uint32_t arg)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  uint32_t cmdidx;
+  uint32_t word;
+  int ret;
+
+  cmdidx = (cmd & MMCSD_CMDIDX_MASK) >> MMCSD_CMDIDX_SHIFT;
+  word   = (cmdidx & R_SDHI_SD_CMD_CMDIDX_MASK) |
+           R_SDHI_SD_CMD_RSPTP_NORMAL;
+  if (priv->appcmd)
+    {
+      word |= R_SDHI_SD_CMD_ACMD;
+    }
+
+  /* Normal mode (RSPTP=0) auto-decodes the data phase from the command
+   * index; CMDTP/CMDRW would be invalid here (HM 43.2.1 SD_CMD note 2).
+   */
+
+  priv->appcmd = (cmdidx == 55);
+
+  /* Verify the card has released DAT0 and no command sequence is running
+   * (covers R1b busy from select/switch commands).
+   */
+
+  ret = ra_sdio_wait_for_device(priv);
+  if (ret != OK)
+    {
+      return ret;
+    }
+
+  /* Clear the flag registers.  The response phase is fully poll-driven:
+   * every INFO2 source (errors, ILA, BRE/BWE) is masked (HM 43.3.7.1a-b
+   * order; arming anything here lets the ISR consume flags the poll side
+   * waits for).  The data-phase masks are armed where each phase starts:
+   * BRE in the waitresponse swap (reads), BWE in sendsetup (writes -- the
+   * mmcsd core calls sendsetup only AFTER the write command's response).
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
+                 R_SDHI_SD_INFO1_MASK_ALL);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                 R_SDHI_SD_INFO2_MASK_ALL);
+
+  /* Enable the clock output (automatic control) for this command */
+
+  ra_sdio_modifyreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET, 0,
+                    R_SDHI_SD_CLK_CTRL_AUTO);
+
+  /* Argument halves first (SD_ARG = arg[15:0], SD_ARG1 = arg[31:16],
+   * r_sdhi.c:1146-1147), then the command word starts the transfer.
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_ARG_OFFSET, arg & 0xffff);
+  ra_sdio_putreg(priv, R_SDHI_SD_ARG1_OFFSET, arg >> 16);
+  ra_sdio_putreg(priv, R_SDHI_SD_CMD_OFFSET, word);
+  return OK;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_recvsetup
+ *
+ * Description:
+ *   Prepare the PIO receive path for a card-to-host transfer (called
+ *   before the data command).  Single-block geometry: no SD_SECCNT and no
+ *   auto CMD12.  Stores the buffer state; the BRE pump is armed by the
+ *   waitresponse swap once the response is consumed.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_recvsetup(struct sdio_dev_s *dev, uint8_t *buffer,
+                             size_t nbytes)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  DEBUGASSERT(priv != NULL && buffer != NULL && nbytes > 0);
+
+  /* Single-block transfer geometry (FSP r_sdhi_read_write_common,
+   * r_sdhi.c:1383-1404; the SD_SECCNT enable is only for multi-block).
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET, nbytes);
+
+  /* Save the receive buffer state for the ISR.  The BRE interrupt is
+   * NOT armed here: the buffer request stays masked through the command
+   * response phase (sendcmd masks everything for reads; waitresponse
+   * arms BRE after RSPEND is consumed).  Arming earlier lets the ISR
+   * pump fire on the transfer-open BRE level while the command sequence
+   * is still busy (CBSY) and the buffer is empty -- ILR.
+   *
+   * The WRITE direction mirrors this in sendsetup's BWE comment.
+   */
+
+  priv->buffer    = buffer;
+  priv->remaining = nbytes;
+  priv->reading   = true;
+  return OK;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_sendsetup
+ *
+ * Description:
+ *   Prepare the PIO transmit path for a host-to-card transfer (called
+ *   after the write command in the mmcsd flow).  Arms the BWE buffer
+ *   request interrupt.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_sendsetup(struct sdio_dev_s *dev,
+                             const uint8_t *buffer, size_t nbytes)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  DEBUGASSERT(priv != NULL && buffer != NULL && nbytes > 0);
+
+  ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET, nbytes);
+
+  priv->buffer    = (uint8_t *)buffer;
+  priv->remaining = nbytes;
+  priv->reading   = false;
+
+  /* Arm the BWE pump.  The mmcsd core runs sendsetup AFTER the write
+   * command's response (sendcmd/waitresponse see buffer==NULL for
+   * writes), so this is the first point where the FIFO source exists.
+   * BWE is level-held at idle, so the pump fires as soon as the mask is
+   * open and fills the FIFO while the card waits for the data (HM
+   * single-block-write step e: INFO2_MASK=0x7d80, write SD_SIZE bytes on
+   * BWE; the ISR retires the request once remaining==0, so the card's
+   * programming-busy window stays interrupt-silent).  ACEND is already
+   * armed by the waitenable call that precedes this one.
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                 R_SDHI_SD_INFO2_MASK_WRITE);
+
+  return OK;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_cancel
+ *
+ * Description:
+ *   Cancel the data transfer setup of recvsetup/sendsetup.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_cancel(struct sdio_dev_s *dev)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  /* Abort the transfer sequence, retire the buffer state and clear the
+   * latched flags.
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, R_SDHI_SD_STOP_STP);
+  ra_sdio_transfer_end(priv);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+
+  wd_cancel(&priv->waitwdog);
+  return OK;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_waitresponse
+ *
+ * Description:
+ *   Poll-wait for the response end flag of the last command (the
+ *   kinetis_waitresponse role; FSP r_sdhi_wait_for_event polls the same
+ *   flag with a 10 ms budget).  SD_INFO2 error flags surface as
+ *   -ETIMEDOUT (response/data timeout) or -EIO.  On success the phase
+ *   swaps to the data phase: ACEND unmasked (the FSP access_irq_process
+ *   mask dance, r_sdhi.c:1078-1090).
+ *
+ ****************************************************************************/
+
+static int ra_sdio_waitresponse(struct sdio_dev_s *dev, uint32_t cmd)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  clock_t start;
+  clock_t elapsed;
+  uint32_t info1;
+  uint32_t info2;
+  uint32_t errors;
+  int ret = OK;
+
+  if ((cmd & MMCSD_RESPONSE_MASK) == MMCSD_NO_RESPONSE)
+    {
+      /* Nothing to wait for (e.g. CMD0); the next command's DAT0 poll
+       * covers the line state.
+       */
+
+      return OK;
+    }
+
+  start = clock_systime_ticks();
+
+  for (; ; )
+    {
+      info1 = ra_sdio_getreg(priv, R_SDHI_SD_INFO1_OFFSET);
+      info2 = ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET);
+
+      /* Errors win over RSPEND: the IP sets INFO1.RSPEND together with
+       * INFO2.RSPTO when the response wait terminates with no card
+       * response, so RSPEND alone is not success (FSP access_irq_process
+       * checks the error flags first).
+       */
+
+      errors = info2 & R_SDHI_SD_INFO2_ERROR_MASK;
+      if (errors != 0)
+        {
+          mcerr("ERROR: cmd %08" PRIx32 " flags: %08" PRIx32 "\n",
+                cmd, errors);
+          ret = (errors & R_SDHI_SD_INFO2_RSPTO) != 0 ?
+                -ETIMEDOUT : -EIO;
+          break;
+        }
+
+      if ((info1 & R_SDHI_SD_INFO1_RSPEND) != 0)
+        {
+          break;
+        }
+
+      elapsed = clock_systime_ticks() - start;
+      if (elapsed >= RA_SDHI_CMDTIMEOUT)
+        {
+          mcerr("ERROR: Timeout cmd: %08" PRIx32
+                " INFO1: %08" PRIx32 " INFO2: %08" PRIx32
+                " CMD: %08" PRIx32 " CLK: %08" PRIx32
+                " STOP: %08" PRIx32 " SIZE: %08" PRIx32
+                " OPT: %08" PRIx32 " IM1: %08" PRIx32
+                " IM2: %08" PRIx32 "\n",
+                cmd, info1, info2,
+                ra_sdio_getreg(priv, R_SDHI_SD_CMD_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_STOP_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_SIZE_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_OPTION_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET));
+          ret = -ETIMEDOUT;
+          break;
+        }
+    }
+
+  /* Clear only the consumed RSPEND.  Error flags stay set for the
+   * RECVRx latch (kinetis_recvshortcrc reads them there); the next
+   * sendcmd clears the registers anyway.
+   */
+
+  info1 &= R_SDHI_SD_INFO1_RSPEND;
+  if (info1 != 0)
+    {
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO1_OFFSET, ~info1);
+    }
+
+  /* Data phase only when a transfer is armed: swap the response poll to
+   * the data-phase event set (mask RSPEND, unmask ACEND) and re-arm the
+   * ISR error path.  Response-only commands stay silent and poll-driven.
+   */
+
+  if (ret == OK && priv->buffer != NULL)
+    {
+      /* Swap to the data phase: mask RSPEND, arm ACEND (FSP
+       * access_irq_process, r_sdhi.c:1078-1090) and arm exactly the
+       * transfer direction's buffer request.  RSPEND is consumed, so a
+       * BRE/BWE already set fires the ISR immediately and the pump runs
+       * with the response flags retired; arming any earlier (recvsetup)
+       * fires the pump during the busy response phase -> ILR.
+       */
+
+      uint32_t info2mask = priv->reading ? R_SDHI_SD_INFO2_MASK_READ :
+                                          R_SDHI_SD_INFO2_MASK_WRITE;
+
+      ra_sdio_modifyreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
+                        R_SDHI_SD_INFO1_MASK_RSPENDM |
+                        R_SDHI_SD_INFO1_MASK_ACENDM,
+                        R_SDHI_SD_INFO1_MASK_RSPENDM);
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET, info2mask);
+    }
+
+  return ret;
+}
+
+/* Name: ra_sdio_rsp_error
+ *
+ * Description:
+ *   Consume-time check shared by the response latches: the waitresponse
+ *   timeout/CRCE flags stay set until here (kinetis_recvshortcrc reads
+ *   CTOE/CCE at the same point).  RSPTO means the card never responded
+ *   (e.g. CMD1 on an SD card); anything else in the error mask is EIO.
+ *
+ * Returned Value:
+ *   OK, or -ETIMEDOUT / -EIO.
+ *
+ ****************************************************************************/
+
+static int ra_sdio_rsp_error(struct ra_sdio_dev_s *priv)
+{
+  uint32_t errors = ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
+                    R_SDHI_SD_INFO2_ERROR_MASK;
+
+  if (errors == 0)
+    {
+      return OK;
+    }
+
+  mcerr("ERROR: response flags: %08" PRIx32 "\n", errors);
+  return (errors & R_SDHI_SD_INFO2_RSPTO) != 0 ? -ETIMEDOUT : -EIO;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_recvshortcrc / ra_sdio_recvlong / ra_sdio_recvshort
+ *
+ * Description:
+ *   Return the response payload latched in the SD_RSP10..76 registers.
+ *
+ *   R1/R1b/R6 (48-bit): SD_RSP10 holds the 32-bit card status/argument
+ *   field.
+ *
+ *   R2 (136-bit CID/CSD): SD_RSP76..SD_RSP10 hold the payload words of
+ *   CSD[127:96]..CSD[31:0]; each response word starts 8 positions low
+ *   (start/transmission bits precede the payload), so shifting left by 8
+ *   rebuilds the CSD word the mmcsd stack decodes (FSP r_sdhi_csd_save,
+ *   r_sdhi.c:1760-1764; zephyr sdhc_renesas_ra.c:506-513 is the worked
+ *   shift example).
+ *
+ ****************************************************************************/
+
+static int ra_sdio_recvshortcrc(struct sdio_dev_s *dev, uint32_t cmd,
+                                uint32_t *rshort)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  int ret;
+
+  DEBUGASSERT(rshort != NULL);
+
+  *rshort = ra_sdio_getreg(priv, R_SDHI_SD_RSP10_OFFSET);
+  ret = ra_sdio_rsp_error(priv);
+  return ret;
+}
+
+static int ra_sdio_recvlong(struct sdio_dev_s *dev, uint32_t cmd,
+                            uint32_t rlong[4])
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  uint32_t rsp10;
+  uint32_t rsp32;
+  uint32_t rsp54;
+  uint32_t rsp76;
+  int ret;
+
+  DEBUGASSERT(rlong != NULL);
+
+  rsp10 = ra_sdio_getreg(priv, R_SDHI_SD_RSP10_OFFSET);
+  rsp32 = ra_sdio_getreg(priv, R_SDHI_SD_RSP32_OFFSET);
+  rsp54 = ra_sdio_getreg(priv, R_SDHI_SD_RSP54_OFFSET);
+  rsp76 = ra_sdio_getreg(priv, R_SDHI_SD_RSP76_OFFSET);
+
+  ret = ra_sdio_rsp_error(priv);
+
+  rlong[0] = (rsp76 << 8) | (rsp54 >> 24);
+  rlong[1] = (rsp54 << 8) | (rsp32 >> 24);
+  rlong[2] = (rsp32 << 8) | (rsp10 >> 24);
+  rlong[3] = rsp10 << 8;
+  return ret;
+}
+
+static int ra_sdio_recvshort(struct sdio_dev_s *dev, uint32_t cmd,
+                             uint32_t *rshort)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  DEBUGASSERT(rshort != NULL);
+
+  /* R3/R7 payload (OCR, IF_COND); the CRC field of R3 is not checked */
+
+  *rshort = ra_sdio_getreg(priv, R_SDHI_SD_RSP10_OFFSET);
+  return ra_sdio_rsp_error(priv);
+}
+
+/* MMC/SDIO responses not supported */
+
+static int ra_sdio_recvnotimpl(struct sdio_dev_s *dev, uint32_t cmd,
+                               uint32_t *rnotimpl)
+{
+  return -ENOSYS;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_waitenable
+ *
+ * Description:
+ *   Enable a set of SDIO wait events (called before eventwait).  Transfer
+ *   waits arm ACEND here; the buffer requests arm through
+ *   recvsetup/sendsetup.  Response waits would arm RSPEND, but mmcsd
+ *   polls responses through waitresponse instead.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_waitenable(struct sdio_dev_s *dev,
+                               sdio_eventset_t eventset, uint32_t timeout)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  uint32_t waitmasks = 0;
+
+  /* Disarm everything first */
+
+  ra_sdio_configwaitints(priv, 0, 0, 0);
+
+  /* A mask bit written 1 disables the source.  A TRANSFERDONE wait arms
+   * ACEND (mask bit clear) and keeps RSPEND masked; a response wait is
+   * the mirror image.  Data commands re-arm the same set in the
+   * waitresponse swap, so the state below also matches the post-command
+   * window before the data phase starts.
+   */
+
+  if ((eventset & SDIOWAIT_TRANSFERDONE) != 0)
+    {
+      waitmasks |= R_SDHI_SD_INFO1_MASK_RSPENDM;
+    }
+
+  if ((eventset & (SDIOWAIT_CMDDONE | SDIOWAIT_RESPONSEDONE)) != 0)
+    {
+      waitmasks |= R_SDHI_SD_INFO1_MASK_ACENDM;
+    }
+
+  ra_sdio_configwaitints(priv, waitmasks, eventset, 0);
+
+  /* Start the watchdog if the wait includes a timeout */
+
+  if ((priv->waitevents & SDIOWAIT_TIMEOUT) != 0)
+    {
+      int delay;
+      int ret;
+
+      if (timeout == 0)
+        {
+          /* Corner case: immediate timeout */
+
+          priv->wkupevent = SDIOWAIT_TIMEOUT;
+          return;
+        }
+
+      delay = MSEC2TICK(timeout);
+      ret   = wd_start(&priv->waitwdog, delay,
+                       ra_sdio_eventtimeout, (wdparm_t)priv);
+      if (ret < 0)
+        {
+          mcerr("ERROR: wd_start failed: %d\n", ret);
+        }
+    }
+}
+
+/****************************************************************************
+ * Name: ra_sdio_eventwait
+ *
+ * Description:
+ *   Wait for one of the enabled events (or the timeout).
+ *
+ ****************************************************************************/
+
+static sdio_eventset_t ra_sdio_eventwait(struct sdio_dev_s *dev)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+  sdio_eventset_t wkupevent = 0;
+  int ret;
+
+  DEBUGASSERT((priv->waitevents != 0 && priv->wkupevent == 0) ||
+              (priv->waitevents == 0 && priv->wkupevent != 0));
+
+  /* The event may have completed before we got here; the semaphore count
+   * and the stored wkupevent cover that race (waitenable armed the events
+   * before the triggering action).
+   */
+
+  for (; ; )
+    {
+      ret = nxsem_wait_uninterruptible(&priv->waitsem);
+      if (ret < 0)
+        {
+          wd_cancel(&priv->waitwdog);
+          return SDIOWAIT_ERROR;
+        }
+
+      wkupevent = priv->wkupevent;
+      if (wkupevent != 0)
+        {
+          break;
+        }
+    }
+
+  /* Disable event-related interrupts */
+
+  ra_sdio_configwaitints(priv, 0, 0, 0);
+
+  /* Bench note (M3, debug-gated): on an ERROR wake dump the register
+   * state from thread context -- the ISR's own mcerr is lossy.
+   * 0xe000ed04 = ICSR, VECTACTIVE in bits 8:0.
+   */
+
+  if ((wkupevent & SDIOWAIT_ERROR) != 0)
+    {
+      mcerr("M3DUMP: wkup=%08" PRIx32
+            " INFO1=%08" PRIx32 " INFO2=%08" PRIx32
+            " CMD=%08" PRIx32 " CLK=%08" PRIx32
+            " STOP=%08" PRIx32 " SIZE=%08" PRIx32
+            " OPT=%08" PRIx32 " IM1=%08" PRIx32
+            " IM2=%08" PRIx32 "\n",
+            (uint32_t)wkupevent,
+            ra_sdio_getreg(priv, R_SDHI_SD_INFO1_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_CMD_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_STOP_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_SIZE_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_OPTION_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET),
+            ra_sdio_getreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET));
+
+      /* IELSR slot dump gated on the soft allocation: the slot number
+       * comes from the SDHI1_ACCS define, never a raw literal.
+       */
+
+#  ifdef SDHI1_ACCS
+      mcerr("M3DUMP: IELSR%u=%08" PRIx32 " VECT=%08" PRIx32 "\n",
+            (unsigned int)(SDHI1_ACCS - RA_IRQ_FIRST),
+            getreg32(R_ICU_IELSR(SDHI1_ACCS - RA_IRQ_FIRST)),
+            getreg32(0xe000ed04) & 0x1ff);
+#  endif
+    }
+
+  return wkupevent;
+}
+
+/****************************************************************************
+ * Name: ra_sdio_callbackenable / ra_sdio_registercallback
+ *
+ * Description:
+ *   Media-change callbacks.  There is no card-detect source on this slot
+ *   (the card is always present), so the registration is stored but
+ *   nothing fires it.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SCHED_WORKQUEUE
+static void ra_sdio_callbackenable(struct sdio_dev_s *dev,
+                                   sdio_eventset_t eventset)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  priv->cbevents = eventset;
+}
+#endif
+
+#ifdef CONFIG_SCHED_HPWORK
+static int ra_sdio_registercallback(struct sdio_dev_s *dev,
+                                    worker_t callback, void *arg)
+{
+  struct ra_sdio_dev_s *priv = (struct ra_sdio_dev_s *)dev;
+
+  priv->callback = callback;
+  priv->cbarg    = arg;
+  priv->cbevents = 0;
+  return OK;
+}
+#endif
+
+/****************************************************************************
+ * Name: ra_sdio_maxrequest
+ *
+ * Description:
+ *   Advertise the FSP transfer bound: SD_SECCNT accepts at most 0x10000
+ *   blocks per request (FSP asserts sector_count <= 0x10000,
+ *   r_sdhi.c:461).
+ *
+ ****************************************************************************/
+
+static size_t ra_sdio_maxrequest(struct sdio_dev_s *dev)
+{
+  return (size_t)0x10000 * 512;
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: ra_sdio_initialize
+ *
+ * Description:
+ *   Initialize one SDHI channel for use with the upper-level MMC/SD
+ *   driver: fill the state from the family table, reset the hardware and
+ *   hand back the sdio_dev_s interface.
+ *
+ * Input Parameters:
+ *   channel - A number identifying the SDHI channel to use.
+ *
+ * Returned Value:
+ *   On success, a pointer to the RA SDIO device interface is returned.
+ *   NULL is returned on any failure.
+ *
+ ****************************************************************************/
+
+FAR struct sdio_dev_s *ra_sdio_initialize(int channel)
+{
+  struct ra_sdio_dev_s *priv;
+
+  if (channel < 0 ||
+      channel >= g_ra_sdhi_family.nchannels ||
+      (g_ra_sdhi_family.valid_mask & (1u << channel)) == 0)
+    {
+      mcerr("ERROR: No such SDHI channel: %d\n", channel);
+      return NULL;
+    }
+
+  priv = &g_sdiodev[channel];
+  priv->dev       = g_sdioops;
+  priv->channel   = channel;
+  priv->base      = g_ra_sdhi_family.bases[channel];
+  priv->mstp_mask = g_ra_sdhi_family.mstp_masks[channel];
+  priv->pclk      = g_ra_sdhi_family.pclk;
+  priv->min_div_shift = g_ra_sdhi_family.min_div_shift;
+
+  /* The socket has no card-detect pin: the card is always present */
+
+  priv->cdstatus  = SDIO_STATUS_PRESENT;
+
+  /* One-time event wait primitives */
+
+  nxsem_init(&priv->waitsem, 0, 0);
+  nxmutex_init(&priv->dev.mutex);
+
+  ra_sdio_reset(&priv->dev);
+  return &priv->dev;
+}
+
+#endif /* CONFIG_RA_SDHI */

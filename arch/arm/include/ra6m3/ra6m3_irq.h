@@ -113,6 +113,21 @@
 #define IIC0_ERI   (RA_IRQ_FIRST + __COUNTER__)  /* Receive error */
 #endif
 
+/* SDHI1: single access event (0x1CB, ra6m3_icu.h) for the SD host
+ * interrupt model: responses complete by register polling, the access
+ * interrupt carries the data phase (buffer requests + access end).  The
+ * IELSR slot is pinned, not __COUNTER__-allocated: a __COUNTER__ macro
+ * expands at each use, so call sites in one translation unit would get
+ * different slots (the ra_glcdc.c board-fixed-slot idiom).  Layout:
+ * slots 0-3 SCI9, 4-7 SCI3, 8-11 IIC0 (soft-allocated); on rtt_hmi the
+ * board-fixed slots are 12 touch CTP, 13 GLCDC line detect, 15 RW007,
+ * so SDHI1_ACCS takes 14.
+ */
+
+#if defined(CONFIG_RA_HAVE_SDHI1)
+#define SDHI1_ACCS (RA_IRQ_FIRST + 14)  /* Card access */
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

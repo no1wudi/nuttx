@@ -52,6 +52,13 @@ ifeq ($(CONFIG_RA_PWM),y)
 CHIP_CSRCS += ra_pwm.c
 endif
 
+# The SDHI host controller lives in the common layer; the bare name is
+# resolved through the common VPATH entry above
+
+ifeq ($(CONFIG_RA_SDHI),y)
+CHIP_CSRCS += ra_sdio.c
+endif
+
 # Required RA files
 
 CHIP_CSRCS += ra_start.c

@@ -94,6 +94,9 @@
                                                         * FSP IOPORT_PERIPHERAL_LCD_GRAPHICS (r_ioport_api.h:159) */
 #define PFS_PSEL_GPT1               (0x03 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:81 RA_PSEL_GPT1;
                                                         * FSP IOPORT_PERIPHERAL_GPT1 = 0x03 (r_ioport.h) */
+#define PFS_PSEL_SDHI               (0x15 << R_PFS_PSEL_SHIFT) /* FSP IOPORT_PERIPHERAL_SDHI_MMC = 0x15
+                                                        * (r_ioport.h:407; zephyr pinctrl-ra.h RA_PSEL_
+                                                        * SDHI_MMC) */
 
 /* IIC0 pins (RA6M3 Group Datasheet 1.7 Pin Lists, 144-pin LQFP):
  * SCL0_A = P400, SDA0_A = P401, SCL0_B = P408, SDA0_B = P407 (P204 also
@@ -162,6 +165,20 @@
  */
 
 #define GPIO_GPT5_GTIOCB            (gpio_pinset_t){ PORT1,PIN0,  (PFS_PSEL_GPT1 | R_PFS_PMR)} /* P100 */
+
+/* SDHI1 TF-card pads (rtt_hmi wiring, proven reference project mapping:
+ * hmi-board-lvgl configuration.xml:1402-1419 pin entries, generated
+ * pin_data.c pin_cfg = IOPORT_CFG_DRIVE_HIGH | IOPORT_CFG_PERIPHERAL_PIN
+ * | IOPORT_PERIPHERAL_SDHI_MMC): P500 = SDHI1 CLK, P501 = CMD,
+ * P502-505 = DAT0-3.  DRIVE_HIGH = PFS DSCR+DSCR1, as for the LCD pins.
+ */
+
+#define GPIO_SDHI1_CLK              (gpio_pinset_t){ PORT5,PIN0,  (PFS_PSEL_SDHI | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P500 */
+#define GPIO_SDHI1_CMD              (gpio_pinset_t){ PORT5,PIN1,  (PFS_PSEL_SDHI | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P501 */
+#define GPIO_SDHI1_DAT0             (gpio_pinset_t){ PORT5,PIN2,  (PFS_PSEL_SDHI | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P502 */
+#define GPIO_SDHI1_DAT1             (gpio_pinset_t){ PORT5,PIN3,  (PFS_PSEL_SDHI | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P503 */
+#define GPIO_SDHI1_DAT2             (gpio_pinset_t){ PORT5,PIN4,  (PFS_PSEL_SDHI | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P504 */
+#define GPIO_SDHI1_DAT3             (gpio_pinset_t){ PORT5,PIN5,  (PFS_PSEL_SDHI | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P505 */
 
 /****************************************************************************
  * Public Types

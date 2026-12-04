@@ -41,6 +41,12 @@ if(CONFIG_RA_PWM)
   list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_pwm.c)
 endif()
 
+if(CONFIG_RA_SDHI)
+  # The SDHI host controller lives in the common layer; ra6m3 consumes it by
+  # path (see common/renesas/ra)
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_sdio.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 add_subdirectory(${NUTTX_DIR}/arch/arm/src/common/renesas/ra ra_common)

@@ -77,6 +77,15 @@
 
 #define R_MSTP_MSTPCRC_GLCDC           (1 <<  4) /* 10: Graphics LCD Controller Module Stop */
 
+/* SDHI module stop bits: MSTPCRC, channel-grouped (BSP_MSTP_REG_
+ * FSP_IP_SDHIMMC(channel) = MSTPCRC, bit = 1<<(12-channel), FSP
+ * bsp_module_stop.h:305-307; R_BSP_MODULE_START(FSP_IP_SDHIMMC, channel)).
+ * Channel-group naming follows the GPT convention: one row per channel.
+ */
+
+#define R_MSTP_MSTPCRC_SDHI0           (1 << 12) /* 1000: SD Host Interface 0 Module Stop */
+#define R_MSTP_MSTPCRC_SDHI1           (1 << 11) /*  800: SD Host Interface 1 Module Stop */
+
 /* GPT module stop bits: MSTPCRD, channel-grouped.  BSP_FEATURE_GPT_MSTP_
  * HAS_MSTPCRE = 0 on RA6M3, so the register is MSTPCRD and the bit is
  * (1<<5) for channels 0-7 and (1<<6) for 8-13 (FSP bsp_module_stop.h:75-82,

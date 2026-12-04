@@ -37,6 +37,7 @@ config ARCH_CHIP_R7FA6M3AH3CFC
 	select RA_HAVE_SCI3_SPI
 	select RA_HAVE_IIC0
 	select RA_HAVE_GPT5
+	select RA_HAVE_SDHI1
 	select RA6M3_FAMILY
 	select RW007_RA_BUS if RW007
 
@@ -81,6 +82,21 @@ config RA_HAVE_GPT5
 	bool
 	default n
 
+config RA_HAVE_SDHI1
+	bool
+	default n
+
+config RA_SDHI
+	bool
+	default n
+	select ARCH_HAVE_SDIO
+
+config RA_SDHI1
+	bool "SD Host Interface 1"
+	default n
+	depends on RA_HAVE_SDHI1
+	select RA_SDHI
+
 config RA_GPT
 	bool
 	default n
@@ -118,5 +134,22 @@ config RA_GPT5_OUTPUTB
 	default n
 
 endmenu # Timer Configuration
+
+menu "SD Card Configuration"
+	depends on RA_SDHI
+
+config RA_SDHI1_SDIO
+	bool "SDHI1 SD memory card (PIO)"
+	default n
+	depends on RA_SDHI1
+	select MMCSD
+	select MMCSD_SDIO
+	---help---
+		Reserve SDHI 1 for use by the MMC/SD driver.  All data moves in
+		interrupt-driven PIO through the SD_BUF0 FIFO; DMA is a later
+		stage.  The TF socket has no card-detect pin, so the card is
+		treated as always present.
+
+endmenu # SD Card Configuration
 
 endmenu # RA6M3 Peripheral Support
