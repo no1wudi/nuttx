@@ -59,6 +59,14 @@ ifeq ($(CONFIG_RA_SDHI),y)
 CHIP_CSRCS += ra_sdio.c
 endif
 
+# The DMAC driver lives in the common layer; the bare name is resolved
+# through the common VPATH entry above.  The CONFIG_RA_DMAC gate comes
+# from this family's Kconfig (RA_SDHI1_DMA selects it).
+
+ifeq ($(CONFIG_RA_DMAC),y)
+CHIP_CSRCS += ra_dmac.c
+endif
+
 # The DTC driver lives in the common layer; the bare name is resolved
 # through the common VPATH entry above
 

@@ -50,6 +50,12 @@
 #define R_MSTP_MSTPCRC                    (R_MSTP_BASE + R_MSTP_MSTPCRC_OFFSET)
 #define R_MSTP_MSTPCRD                    (R_MSTP_BASE + R_MSTP_MSTPCRD_OFFSET)
 
+/* MSTPCRA lives in R_SYSTEM on this family (no TrustZone, so
+ * bsp_module_stop.h maps R_BSP_MSTPCRA to R_SYSTEM->MSTPCRA @ 0x4001E01C).
+ */
+
+#define R_SYSTEM_MSTPCRA                  (R_SYSTEM_BASE + 0x001C)
+
 /* Register Bitfield Definitions ********************************************/
 
 /* SCI module stop bits: MSTPCRB bit = 31 - channel */
@@ -96,6 +102,13 @@
 
 #define R_MSTP_MSTPCRD_GPT0_7          (1 <<  5) /* 20: General PWM Timer ch0-7 Module Stop */
 #define R_MSTP_MSTPCRD_GPT8_13         (1 <<  6) /* 40: General PWM Timer ch8-13 Module Stop */
+
+/* DMAC + DTC shared module stop: MSTPCRA bit 22, one bit for both IPs
+ * (FSP bsp_module_stop.h BSP_MSTP_REG/BIT_FSP_IP_DMAC and _DTC).  Released
+ * once for all channels; the ra8m1 sibling name is R_MSTP_MSTPCRA_MSTPA22.
+ */
+
+#define R_MSTP_MSTPCRA_DMAC_DTC        (1 << 22) /* 400000: DMAC/DTC unit Module Stop */
 
 /****************************************************************************
  * Public Types

@@ -128,6 +128,19 @@
 #define SDHI1_ACCS (RA_IRQ_FIRST + 14)  /* Card access */
 #endif
 
+/* DMAC0: transfer-end event (0x020, ra6m3_icu.h) for the common DMAC
+ * driver (ra_dmac.c).  The IELSR slot is pinned, not __COUNTER__-allocated
+ * (see the SDHI1_ACCS note).  The DMA request itself costs NO slot: it
+ * rides ICU.DELSRn, a private per-channel event selector.  Full slot map
+ * on rtt_hmi: 0-3 SCI9, 4-7 SCI3, 8-11 IIC0 (soft-allocated); board-fixed
+ * 12 touch CTP, 13 GLCDC line detect, 14 SDHI1_ACCS, 15 RW007 INT; first
+ * free slot 16 goes to DMAC0_INT.
+ */
+
+#if defined(CONFIG_RA_DMAC)
+#define DMAC0_INT  (RA_IRQ_FIRST + 16)  /* DMAC channel 0 transfer end */
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

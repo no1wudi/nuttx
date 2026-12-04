@@ -58,6 +58,16 @@
  #define  EVENT_ICU_IRQ13         (0x00E)  /* External pin interrupt 13 */
  #define  EVENT_ICU_IRQ14         (0x00F)  /* External pin interrupt 14 */
  #define  EVENT_ICU_IRQ15         (0x010)  /* External pin interrupt 15 */
+ #define  EVENT_DMAC0_INT         (0x020)  /* DMAC0 transfer end */
+ #define  EVENT_DMAC1_INT         (0x021)  /* DMAC1 transfer end */
+ #define  EVENT_DMAC2_INT         (0x022)  /* DMAC2 transfer end */
+ #define  EVENT_DMAC3_INT         (0x023)  /* DMAC3 transfer end */
+ #define  EVENT_DMAC4_INT         (0x024)  /* DMAC4 transfer end */
+ #define  EVENT_DMAC5_INT         (0x025)  /* DMAC5 transfer end */
+ #define  EVENT_DMAC6_INT         (0x026)  /* DMAC6 transfer end */
+ #define  EVENT_DMAC7_INT         (0x027)  /* DMAC7 transfer end */
+ #define  EVENT_DTC_COMPLETE      (0x029)  /* DTC transfer complete */
+ #define  EVENT_DTC_END           (0x02A)  /* DTC transfer end */
  #define  EVENT_IIC0_RXI          (0x063)  /* Receive data full */
  #define  EVENT_IIC0_TXI          (0x064)  /* Transmit data empty */
  #define  EVENT_IIC0_TEI          (0x065)  /* Transmit end */
@@ -114,7 +124,9 @@
  #define  EVENT_SCI9_ERI          (0x1AD)  /* Receive error */
  #define  EVENT_SCI9_AM           (0x1AE)  /* Address match event */
  #define  EVENT_SDHIMMC0_ACCS     (0x1C7)  /* SDHI0 card access */
+ #define  EVENT_SDHIMMC0_DMA_REQ  (0x1CA)  /* SDHI0 DMA transfer request */
  #define  EVENT_SDHIMMC1_ACCS     (0x1CB)  /* SDHI1 card access */
+ #define  EVENT_SDHIMMC1_DMA_REQ  (0x1CE)  /* SDHI1 DMA transfer request */
  #define  EVENT_GLCDC_LINE_DETECT (0x1FA)  /* Specified line detection */
  #define  EVENT_GLCDC_UNDERFLOW_1 (0x1FB)  /* Graphics 1 underflow */
  #define  EVENT_GLCDC_UNDERFLOW_2 (0x1FC)  /* Graphics 2 underflow */

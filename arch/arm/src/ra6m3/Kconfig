@@ -97,6 +97,17 @@ config RA_SDHI1
 	depends on RA_HAVE_SDHI1
 	select RA_SDHI
 
+config RA_DMAC
+	bool "DMA controller (DMAC)"
+	default n
+	---help---
+		Enable the direct memory access controller driver (ra_dmac.c):
+		8 channels, activation through ICU.DELSRn (no IELSR slot for the
+		request itself; one pinned slot carries the DMACn_INT transfer-end
+		event to the NVIC).  Channel state is static; consumers request a
+		channel with ra_dmac_channel_request() and arm each transfer with
+		ra_dmac_setup().
+
 config RA_DTC
 	bool "Data Transfer Controller (DTC)"
 	default n

@@ -47,6 +47,13 @@ if(CONFIG_RA_SDHI)
   list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_sdio.c)
 endif()
 
+if(CONFIG_RA_DMAC)
+  # The DMAC driver lives in the common layer; ra6m3 consumes it by path (see
+  # common/renesas/ra).  The CONFIG_RA_DMAC gate comes from this family's
+  # Kconfig (RA_SDHI1_DMA selects it).
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_dmac.c)
+endif()
+
 if(CONFIG_RA_DTC)
   # The DTC driver lives in the common layer; ra6m3 consumes it by path (see
   # common/renesas/ra).  The CONFIG_RA_DTC gate comes from this family's
