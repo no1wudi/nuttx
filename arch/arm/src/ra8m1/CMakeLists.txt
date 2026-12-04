@@ -28,7 +28,9 @@ if(CONFIG_RA_GPT_TIMER)
 endif()
 
 if(CONFIG_RA_DTC)
-  list(APPEND SRCS ra_dtc.c)
+  # The DTC driver lives in the common layer; ra8m1 consumes it by path (see
+  # common/renesas/ra)
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_dtc.c)
 endif()
 
 if(CONFIG_RA_IIC0 OR CONFIG_RA_IIC1)

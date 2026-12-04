@@ -97,6 +97,17 @@ config RA_SDHI1
 	depends on RA_HAVE_SDHI1
 	select RA_SDHI
 
+config RA_DTC
+	bool "Data Transfer Controller (DTC)"
+	default n
+	---help---
+		Enable the Data Transfer Controller driver (ra_dtc.c): the same
+		ICU event that would otherwise interrupt the CPU instead
+		activates the DTC, which performs one transfer-information run
+		and, once its count is exhausted, still interrupts the CPU
+		normally.  Nothing in this family enables it yet; bring-up is
+		left to the first consumer.
+
 config RA_GPT
 	bool
 	default n

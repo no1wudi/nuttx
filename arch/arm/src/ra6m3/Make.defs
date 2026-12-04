@@ -59,6 +59,13 @@ ifeq ($(CONFIG_RA_SDHI),y)
 CHIP_CSRCS += ra_sdio.c
 endif
 
+# The DTC driver lives in the common layer; the bare name is resolved
+# through the common VPATH entry above
+
+ifeq ($(CONFIG_RA_DTC),y)
+CHIP_CSRCS += ra_dtc.c
+endif
+
 # Required RA files
 
 CHIP_CSRCS += ra_start.c

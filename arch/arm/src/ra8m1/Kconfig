@@ -1070,13 +1070,14 @@ config RA_DTC
 	bool "Data Transfer Controller (DTC)"
 	default n
 	---help---
-		Enable the RA8M1 Data Transfer Controller.  The DTC offloads
-		repetitive, register-triggered data transfers (e.g. UART TX/RX)
-		from the CPU: the same ICU event that would otherwise interrupt
-		the CPU instead activates the DTC, which performs one transfer
-		and, once its transfer count is exhausted, still interrupts the
-		CPU normally.  Peripheral drivers that support it expose their
-		own per-channel options (e.g. RA_SCI9_TXDTC, RA_SCI9_RXDTC).
+		Enable the RA Data Transfer Controller (ra_dtc.c, shared by the
+		RA families).  The DTC offloads repetitive, register-triggered
+		data transfers (e.g. UART TX/RX) from the CPU: the same ICU event
+		that would otherwise interrupt the CPU instead activates the DTC,
+		which performs one transfer and, once its transfer count is
+		exhausted, still interrupts the CPU normally.  Peripheral drivers
+		that support it expose their own per-channel options (e.g.
+		RA_SCI9_TXDTC, RA_SCI9_RXDTC).
 
 config RA_IIC0_DTC
 	bool "Transfer IIC0 message data through the DTC"

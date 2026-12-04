@@ -1,5 +1,5 @@
 /****************************************************************************
- * arch/arm/src/ra8m1/ra_dtc.h
+ * arch/arm/src/common/renesas/ra/ra_dtc.h
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,8 +20,8 @@
  *
  ****************************************************************************/
 
-#ifndef __ARCH_ARM_SRC_RA8M1_RA_DTC_H
-#define __ARCH_ARM_SRC_RA8M1_RA_DTC_H
+#ifndef __ARCH_ARM_SRC_COMMON_RENESAS_RA_RA_DTC_H
+#define __ARCH_ARM_SRC_COMMON_RENESAS_RA_RA_DTC_H
 
 /****************************************************************************
  * Included Files
@@ -175,4 +175,4 @@ void ra_dtc_disable(uint8_t vector);
 }
 #endif
 
-#endif /* __ARCH_ARM_SRC_RA8M1_RA_DTC_H */
+#endif /* __ARCH_ARM_SRC_COMMON_RENESAS_RA_RA_DTC_H */

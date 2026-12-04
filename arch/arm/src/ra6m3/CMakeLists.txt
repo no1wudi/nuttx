@@ -47,6 +47,13 @@ if(CONFIG_RA_SDHI)
   list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_sdio.c)
 endif()
 
+if(CONFIG_RA_DTC)
+  # The DTC driver lives in the common layer; ra6m3 consumes it by path (see
+  # common/renesas/ra).  The CONFIG_RA_DTC gate comes from this family's
+  # Kconfig; nothing selects it yet.
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_dtc.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 add_subdirectory(${NUTTX_DIR}/arch/arm/src/common/renesas/ra ra_common)
