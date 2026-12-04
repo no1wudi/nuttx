@@ -703,6 +703,20 @@ static int up_erinterrupt(int irq, void *context, void *arg)
 
   priv->sr = up_serialin(priv, R_SCI_SSR_OFFSET) & SCI_UART_ERR_BITS;
 
+  /* Consume the errored byte FIRST: RDRF clears only on an RDR read,
+   * and while RDRF is set the SSR error-bit clear below does not stick
+   * -- FER/ORER would survive the exit and re-fire ERI forever.
+   */
+
+  if ((priv->sr & R_SCI_SSR_RDRF) != 0)
+    {
+      up_serialin(priv, R_SCI_RDR_OFFSET);
+    }
+
+  /* Now clear the error flags (write 0 to the bits read as 1; the
+   * read-only TDRE/TEND are written back as read, i.e. unchanged).
+   */
+
   regval = up_serialin(priv, R_SCI_SSR_OFFSET) & ~(SCI_UART_ERR_BITS);
 
   up_serialout(priv, R_SCI_SSR_OFFSET, regval);
