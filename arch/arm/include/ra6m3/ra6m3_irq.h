@@ -141,6 +141,19 @@
 #define DMAC0_INT  (RA_IRQ_FIRST + 16)  /* DMAC channel 0 transfer end */
 #endif
 
+/* ETHERC0/EDMAC0: the single EINT event (0x163, ra6m3_icu.h) coalesces
+ * every EDMAC status (EESR) and ETHERC status (ECSR/ECI) factor, so the
+ * whole driver costs one pinned IELSR slot.  The IELSR slot is pinned,
+ * not __COUNTER__-allocated (see the SDHI1_ACCS note).  Full slot map on
+ * rtt_hmi: 0-3 SCI9, 4-7 SCI3, 8-11 IIC0 (soft-allocated); board-fixed
+ * 12 touch CTP, 13 GLCDC line detect, 14 SDHI1_ACCS, 15 RW007 INT,
+ * 16 DMAC0_INT; first free slot 17 goes to EDMAC0_EINT.
+ */
+
+#if defined(CONFIG_RA_ETHER)
+#define EDMAC0_EINT  (RA_IRQ_FIRST + 17)  /* ETHERC0/EDMAC0 status */
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

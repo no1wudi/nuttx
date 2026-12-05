@@ -49,6 +49,7 @@
  #define R_DTC_BASE          0x40005400UL
  #define R_ELC_BASE          0x40041000UL
  #define R_ETHERC_EDMAC_BASE 0x40064000UL
+ #define R_ETHERC0_BASE      0x40064100UL  /* Ethernet controller ch0, stride 0x400 (R7FA6M3AH.h:20323) */
  #define R_FACI_HP_CMD_BASE  0x407E0000UL
  #define R_FACI_HP_BASE      0x407FE000UL
  #define R_FLASH_BASE        0x00000000UL  /* Code flash 2 MiB */

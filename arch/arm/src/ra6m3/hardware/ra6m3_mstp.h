@@ -75,6 +75,14 @@
 
 #define R_MSTP_MSTPCRB_MSTPB9           (1 <<  9) /* 200: I2C Bus Interface 0 Module Stop */
 
+/* ETHERC + EDMAC module stop: MSTPCRB bit = 15 - channel; one bit releases
+ * both blocks of the channel (FSP bsp_module_stop.h:119-120,
+ * BSP_MSTP_BIT_FSP_IP_ETHER = 1<<(15-channel)).  The ra8m1 sibling name is
+ * R_MSTP_MSTPCRB_MSTPB15 (ra8m1_mstp.h:73).
+ */
+
+#define R_MSTP_MSTPCRB_MSTPB15          (1 << 15) /* 8000: ETHERC0 and EDMAC0 Module Stop */
+
 #define R_MSTP_MSTPCRC_ELC             (1 << 14) /* 4000: Event Link Controller Module Stop */
 
 /* GLCDC module stop bit: MSTPCRC bit = 4 - channel (GLCDC channel 0 = bit

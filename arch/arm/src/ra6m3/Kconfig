@@ -38,6 +38,7 @@ config ARCH_CHIP_R7FA6M3AH3CFC
 	select RA_HAVE_IIC0
 	select RA_HAVE_GPT5
 	select RA_HAVE_SDHI1
+	select RA_HAVE_ETHER
 	select RA6M3_FAMILY
 	select RW007_RA_BUS if RW007
 

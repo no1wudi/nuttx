@@ -54,6 +54,13 @@ if(CONFIG_RA_DMAC)
   list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_dmac.c)
 endif()
 
+if(CONFIG_RA_ETHER0)
+  # The ETHERC/EDMAC driver lives in the common layer; ra6m3 consumes it by path
+  # (see common/renesas/ra).  CONFIG_RA_ETHER0 comes from the shared
+  # Kconfig.have (RA6M3 selects RA_HAVE_ETHER).
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_eth.c)
+endif()
+
 if(CONFIG_RA_DTC)
   # The DTC driver lives in the common layer; ra6m3 consumes it by path (see
   # common/renesas/ra).  The CONFIG_RA_DTC gate comes from this family's

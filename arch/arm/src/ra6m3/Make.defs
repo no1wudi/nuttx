@@ -67,6 +67,14 @@ ifeq ($(CONFIG_RA_DMAC),y)
 CHIP_CSRCS += ra_dmac.c
 endif
 
+# The ETHERC/EDMAC driver lives in the common layer; the bare name is
+# resolved through the common VPATH entry above.  CONFIG_RA_ETHER0 comes
+# from the shared Kconfig.have (RA6M3 selects RA_HAVE_ETHER).
+
+ifeq ($(CONFIG_RA_ETHER0),y)
+CHIP_CSRCS += ra_eth.c
+endif
+
 # The DTC driver lives in the common layer; the bare name is resolved
 # through the common VPATH entry above
 

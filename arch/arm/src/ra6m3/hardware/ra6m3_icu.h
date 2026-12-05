@@ -123,6 +123,7 @@
  #define  EVENT_SCI9_TEI          (0x1AC)  /* Transmit end */
  #define  EVENT_SCI9_ERI          (0x1AD)  /* Receive error */
  #define  EVENT_SCI9_AM           (0x1AE)  /* Address match event */
+ #define  EVENT_EDMAC0_EINT       (0x163)  /* EDMAC0 interrupt (EESR+ECSR status; bsp_elc.h:292) */
  #define  EVENT_SDHIMMC0_ACCS     (0x1C7)  /* SDHI0 card access */
  #define  EVENT_SDHIMMC0_DMA_REQ  (0x1CA)  /* SDHI0 DMA transfer request */
  #define  EVENT_SDHIMMC1_ACCS     (0x1CB)  /* SDHI1 card access */

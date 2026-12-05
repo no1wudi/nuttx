@@ -91,12 +91,38 @@
 #define PFS_PSEL_SCI3               (0x05 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:88 RA_PSEL_SCI_3 */
 #define PFS_PSEL_IIC                (0x07 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:93 RA_PSEL_I2C */
 #define PFS_PSEL_GLCDC              (0x19 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:110 RA_PSEL_GLCDC;
-                                                        * FSP IOPORT_PERIPHERAL_LCD_GRAPHICS (r_ioport_api.h:159) */
+                                                        * FSP IOPORT_PERIPHERAL_LCD_GRAPHICS (r_ioport_api.h:159)
+ */
 #define PFS_PSEL_GPT1               (0x03 << R_PFS_PSEL_SHIFT) /* zephyr pinctrl-ra.h:81 RA_PSEL_GPT1;
-                                                        * FSP IOPORT_PERIPHERAL_GPT1 = 0x03 (r_ioport.h) */
+                                                        * FSP IOPORT_PERIPHERAL_GPT1 = 0x03 (r_ioport.h)
+ */
 #define PFS_PSEL_SDHI               (0x15 << R_PFS_PSEL_SHIFT) /* FSP IOPORT_PERIPHERAL_SDHI_MMC = 0x15
                                                         * (r_ioport.h:407; zephyr pinctrl-ra.h RA_PSEL_
-                                                        * SDHI_MMC) */
+                                                        * SDHI_MMC)
+ */
+#define PFS_PSEL_ETHER              (0x17 << R_PFS_PSEL_SHIFT) /* FSP IOPORT_PERIPHERAL_ETHER_RMII = 0x17
+                                                        * (r_ioport_api.h:153)
+ */
+
+/* ETHER_RMII pads (rtt_hmi wiring, proven reference project mapping:
+ * hmi-board-lvgl configuration.xml + generated pin_data.c entries with
+ * pin_cfg = IOPORT_CFG_DRIVE_HIGH | IOPORT_CFG_PERIPHERAL_PIN |
+ * IOPORT_PERIPHERAL_ETHER_RMII, i.e. PFS PSEL 0x17 + DSCR + DSCR1).
+ * RTL8201F PHY pin numbers in the comments (schematic 9.ETH.kicad_sch).
+ * ET0_LINKSTA (P403) is NOT wired on this board; link status comes from
+ * MDIO only.
+ */
+
+#define GPIO_ETHER_MDC              (gpio_pinset_t){ PORT4,PIN1,  (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P401, ET0_MDC */
+#define GPIO_ETHER_MDIO             (gpio_pinset_t){ PORT4,PIN2,  (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P402, ET0_MDIO */
+#define GPIO_ETHER_CRS_DV           (gpio_pinset_t){ PORT4,PIN8,  (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P408, RMII0_CRS_DV */
+#define GPIO_ETHER_RX_ER            (gpio_pinset_t){ PORT4,PIN9,  (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P409, RMII0_RX_ER */
+#define GPIO_ETHER_RXD1             (gpio_pinset_t){ PORT4,PIN10, (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P410, RMII0_RXD1 */
+#define GPIO_ETHER_RXD0             (gpio_pinset_t){ PORT4,PIN11, (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P411, RMII0_RXD0 */
+#define GPIO_ETHER_REF50CK          (gpio_pinset_t){ PORT4,PIN12, (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P412, REF50CK0 (50 MHz in from PHY TXC) */
+#define GPIO_ETHER_TXD0             (gpio_pinset_t){ PORT4,PIN13, (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P413, RMII0_TXD0 */
+#define GPIO_ETHER_TXD1             (gpio_pinset_t){ PORT4,PIN14, (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P414, RMII0_TXD1 */
+#define GPIO_ETHER_TXD_EN           (gpio_pinset_t){ PORT4,PIN15, (PFS_PSEL_ETHER | R_PFS_DSCR | R_PFS_DSCR1 | R_PFS_PMR)} /* P415, RMII0_TXD_EN */
 
 /* IIC0 pins (RA6M3 Group Datasheet 1.7 Pin Lists, 144-pin LQFP):
  * SCL0_A = P400, SDA0_A = P401, SCL0_B = P408, SDA0_B = P407 (P204 also
@@ -109,6 +135,7 @@
 #define GPIO_SDA0_1                 (gpio_pinset_t){ PORT4,PIN1,  (PFS_PSEL_IIC | R_PFS_PMR)}
 #define GPIO_SCL0_2                 (gpio_pinset_t){ PORT4,PIN8,  (PFS_PSEL_IIC | R_PFS_PMR)}
 #define GPIO_SDA0_2                 (gpio_pinset_t){ PORT4,PIN7,  (PFS_PSEL_IIC | R_PFS_PMR)}
+#define GPIO_SCL0_3                 (gpio_pinset_t){ PORT2,PIN4,  (PFS_PSEL_IIC | R_PFS_PMR)}  /* P204 */
 
 /* GLCDC RGB565 panel pins (rtt_hmi wiring, lifted from the FSP pin
  * configurator of the proven hmi-board-lvgl project -- configuration.xml
