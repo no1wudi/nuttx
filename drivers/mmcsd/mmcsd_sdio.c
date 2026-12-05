@@ -1131,6 +1131,7 @@ static void mmcsd_decode_scr(FAR struct mmcsd_state_s *priv, uint32_t scr[2])
         decoded.erasestate, decoded.security, decoded.buswidth);
   finfo("  Manufacturing data: %08x\n",
         decoded.mfgdata);
+  finfo("  CMD_SUPPORT: cmd23support=%u\n", priv->cmd23support);
 #endif
 }
 
