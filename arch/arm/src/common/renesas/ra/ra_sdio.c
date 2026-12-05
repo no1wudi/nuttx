@@ -92,10 +92,17 @@
 /* SD clock targets.  Identification: 400 kHz cap.  Transfer: the SD
  * default-speed cap of 25 MHz; with PCLKA = 120 MHz the first legal
  * divisor /4 (30 MHz) exceeds it, so the driver settles on /8 = 15 MHz.
- * High speed is intentionally not advertised in this M-stage.
+ * With CONFIG_RA_SDHI1_HS the core switches the card by CMD6 first and
+ * only then asks for HS clocking: the 50 MHz HS cap picks the first
+ * divisor at or below it, /4 = 30 MHz (the /2 = 60 MHz divisor is out
+ * of the HS spec).
  */
 
 #define RA_SDHI_DEFAULT_SPEED_MAX_HZ  (25000000U)
+
+#ifdef CONFIG_RA_SDHI1_HS
+#  define RA_SDHI_HIGH_SPEED_MAX_HZ   (50000000U)
+#endif
 
 /* Response poll window: long enough for a 136-bit response plus internal
  * delays at the identification clock.
@@ -1155,18 +1162,25 @@ static void ra_sdio_reset(struct sdio_dev_s *dev)
  *   CONFIG_RA_SDHI1_DMA block-multiple transfers are advertised as DMA
  *   capable, with the DMA setup before the write command (DMABEFOREWRITE:
  *   SD_DMAEN may only be written while the IP is idle, HM 43.2.23 note 1,
- *   i.e. the mmcsd sendsetup window).
+ *   i.e. the mmcsd sendsetup window).  With CONFIG_RA_SDHI1_HS the SD
+ *   high-speed mode is advertised: the core switches the card by CMD6 and
+ *   verifies the card's switch status before asking for HS clocking.
  *
  ****************************************************************************/
 
 static sdio_capset_t ra_sdio_capabilities(struct sdio_dev_s *dev)
 {
+  sdio_capset_t caps = SDIO_CAPS_4BIT;
+
 #ifdef CONFIG_RA_SDHI1_DMA
-  return SDIO_CAPS_4BIT | SDIO_CAPS_DMASUPPORTED |
-         SDIO_CAPS_DMABEFOREWRITE;
-#else
-  return SDIO_CAPS_4BIT;
+  caps |= SDIO_CAPS_DMASUPPORTED | SDIO_CAPS_DMABEFOREWRITE;
 #endif
+
+#ifdef CONFIG_RA_SDHI1_HS
+  caps |= SDIO_CAPS_SD_HS_MODE;
+#endif
+
+  return caps;
 }
 
 /****************************************************************************
@@ -1212,8 +1226,9 @@ static void ra_sdio_widebus(struct sdio_dev_s *dev, bool enable)
  *
  * Description:
  *   Enable/disable SD clocking per the upper-half phase (identification,
- *   transfer, disabled).  High speed is not advertised, so the HS enum is
- *   served at the default-speed rate.
+ *   transfer, disabled).  The HS enum arrives only after the core has
+ *   switched the card by CMD6 (mmcsd_sd_highspeed verifies the card took
+ *   high speed); CONFIG_RA_SDHI1_HS then serves it at the HS rate.
  *
  ****************************************************************************/
 
@@ -1241,11 +1256,31 @@ static void ra_sdio_clock(struct sdio_dev_s *dev, enum sdio_clock_e rate)
       case CLOCK_MMC_TRANSFER:        /* MMC normal operation clocking */
       case CLOCK_SD_TRANSFER_1BIT:    /* SD narrow transfer clocking */
       case CLOCK_SD_TRANSFER_4BIT:    /* SD wide transfer clocking */
+#ifndef CONFIG_RA_SDHI1_HS
       case CLOCK_SD_TRANSFER_4BIT_HS: /* Not advertised: default speed */
+#endif
         {
           ra_sdio_clkrate_set(priv, RA_SDHI_DEFAULT_SPEED_MAX_HZ);
           return;
         }
+
+#ifdef CONFIG_RA_SDHI1_HS
+      case CLOCK_SD_TRANSFER_4BIT_HS: /* HS, card switched by CMD6 */
+        {
+          uint32_t clksel;
+
+          ra_sdio_clkrate_set(priv, RA_SDHI_HIGH_SPEED_MAX_HZ);
+
+          /* Bench evidence: the divisor actually in force
+           * (0x01 = /4 = 30 MHz).
+           */
+
+          clksel = ra_sdio_getreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET) &
+                   R_SDHI_SD_CLK_CTRL_CLKSEL_MASK;
+          mcinfo("HS clock: CLKSEL=0x%lx\n", (unsigned long)clksel);
+          return;
+        }
+#endif
     }
 }
 

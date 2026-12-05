@@ -208,6 +208,22 @@ config RA_SDHI_SDPIO_MBW
 		and single-block writes keep their existing paths.  Bench
 		probe; off by default.
 
+config RA_SDHI1_HS
+	bool "SDHI1 high-speed clocking (30 MHz, experimental)"
+	default n
+	depends on RA_SDHI1_SDIO || RA_SDHI1_DMA
+	---help---
+		Advertise the SD high-speed mode and clock the bus at the HS
+		rate after the card confirmed the switch: the mmcsd core sends
+		CMD6 (function group 1, high speed) and checks the returned
+		switch status before raising the clock, so non-HS cards stay at
+		the default speed automatically.  The host side is a pure clock
+		change: PCLKA = 120 MHz, the first divisor at or below the 50 MHz
+		HS cap is /4 = 30 MHz (the /2 = 60 MHz divisor is out of the HS
+		spec); no timing register changes (FSP r_sdhi / Zephyr
+		sdhc_renesas_ra both switch HS timing by divisor only).  Bench
+		probe; off by default.
+
 endmenu # SD Card Configuration
 
 endmenu # RA6M3 Peripheral Support
