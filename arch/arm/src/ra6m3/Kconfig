@@ -189,6 +189,25 @@ config RA_SDHI1_DMA
 		request does not assert reliably on this silicon).  SDIO_DMA is
 		selected for the MMC/SD driver.
 
+config RA_SDHI_SDPIO_MBW
+	bool "SDHI1 multi-block writes via CPU-paced PIO (experimental)"
+	default n
+	depends on RA_SDHI1_DMA
+	---help---
+		Run multi-block SDHI1 writes on the PIO pump with the RA6M3 HM
+		43.3.9.1e per-block CPU protocol: when BWE offers a buffer,
+		clear the BWE flag (write 0 to the bit; the hardware auto-clear
+		at block end is a DMA-only feature, HM 43.2.11) and move exactly
+		SD_SIZE bytes into SD_BUF0, one block per interrupt entry.
+		The write is open-ended (SD_STOP.SEC=0: no counted auto-CMD12 --
+		both hardware CMD12 flavors RSPTO on this silicon); after the
+		FIFO drains, the driver waits for the card to release DAT0 and
+		ends the sequence with the CMD12-free software reset (HM Table
+		43.4).  The data phase itself ends via the card's CMD23 count,
+		or the core's manual sendcmd CMD12 for non-CMD23 cards.  Reads
+		and single-block writes keep their existing paths.  Bench
+		probe; off by default.
+
 endmenu # SD Card Configuration
 
 endmenu # RA6M3 Peripheral Support

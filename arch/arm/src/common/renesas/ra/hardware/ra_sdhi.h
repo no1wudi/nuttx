@@ -62,6 +62,8 @@
 #define R_SDHI_SD_CLK_CTRL_OFFSET  0x0048  /* SD Clock Control Register */
 #define R_SDHI_SD_SIZE_OFFSET      0x004C  /* Transfer Data Length Register */
 #define R_SDHI_SD_OPTION_OFFSET    0x0050  /* SD Card Access Control Option Register */
+#define R_SDHI_SD_ERR_STS1_OFFSET  0x0058  /* SD Error Status Register 1 (RO, HM 43.2.17) */
+#define R_SDHI_SD_ERR_STS2_OFFSET  0x005C  /* SD Error Status Register 2 (RO, HM 43.2.18) */
 #define R_SDHI_SD_BUF0_OFFSET      0x0060  /* SD Buffer Register (32-bit FIFO port) */
 #define R_SDHI_SD_DMAEN_OFFSET     0x01B0  /* DMA Mode Enable Register */
 #define R_SDHI_SOFT_RST_OFFSET     0x01C0  /* Software Reset Register */
@@ -128,8 +130,8 @@
 /* SD_INFO1_MASK / SD_INFO2_MASK: bit set = interrupt disabled.
  * FSP's command-phase constant arms the error flags AND BRE/BWE (bits
  * 8/9 are CLEAR in 0x7c80; only the monitor bits are masked) -- legal
- * in FSP's DMA flow, hostile to a PIO pump, and precisely why M3/M4
- * moved this driver off it (sendcmd masks INFO2_MASK_ALL instead).
+ * in FSP's DMA flow, hostile to a PIO pump; this driver's sendcmd
+ * masks INFO2_MASK_ALL instead.
  */
 
 #define R_SDHI_SD_INFO1_MASK_RSPENDM (1u << 0)   /* [0] RSPEND interrupt mask */

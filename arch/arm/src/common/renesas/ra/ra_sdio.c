@@ -120,6 +120,17 @@
 
 #define RA_SDHI_DMA_BLOCKSIZE  512
 
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+/* MBW write completion gate (ra_sdio_mbw_complete): DAT0 must stay high
+ * longer than 2 queued DS blocks can hold it (2 x 1024 SDCLK = 137us at
+ * 15 MHz, 4x margin), and the poll budget sits well inside the mmcsd
+ * watchdog (CONFIG_MMCSD_BLOCK_WDATADELAY per block).
+ */
+
+#  define RA_SDHI_MBW_IDLE_US        (300)
+#  define RA_SDHI_MBW_GATE_BUDGET_US (500000)
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -159,6 +170,11 @@ struct ra_sdio_dev_s
 
 #ifdef CONFIG_RA_SDHI1_DMA
   bool               dma;             /* True: DMAC owns the current transfer */
+#endif
+
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+  bool               mbw;             /* True: CPU-paced multi-block write */
+  uint32_t           mbw_blocks;      /* HM 43.3.9.1e blocks pumped since attach */
 #endif
 
   /* Channel description, filled from the family table */
@@ -517,6 +533,50 @@ static void ra_sdio_transmit(struct ra_sdio_dev_s *priv)
   uint8_t *buffer    = priv->buffer;
   size_t   remaining = priv->remaining;
 
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+  /* Multi-block write (HM 43.3.9.1e): on each BWE event clear the BWE
+   * flag (write 0 to the bit; the hardware auto-clear at block end is a
+   * DMA-only feature, HM 43.2.11) and move exactly SD_SIZE bytes into
+   * SD_BUF0 -- ONE block per entry, never loop on the level.  The ISR
+   * re-enters on the next BWE until the transfer runs dry; the drain
+   * then wakes the eventwait gate (ra_sdio_mbw_complete), which ends
+   * the sequence with the CMD12-free software reset.
+   */
+
+  if (priv->mbw && remaining >= RA_SDHI_DMA_BLOCKSIZE)
+    {
+      uint32_t word;
+
+      ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET,
+                     ~(uint32_t)R_SDHI_SD_INFO2_BWE);
+
+      for (word = 0; word < RA_SDHI_DMA_BLOCKSIZE;
+           word += sizeof(uint32_t))
+        {
+          uint32_t v;
+
+          memcpy(&v, buffer + word, sizeof(uint32_t));
+          ra_sdio_putreg(priv, R_SDHI_SD_BUF0_OFFSET, v);
+        }
+
+      buffer    += RA_SDHI_DMA_BLOCKSIZE;
+      remaining -= RA_SDHI_DMA_BLOCKSIZE;
+
+      priv->buffer    = buffer;
+      priv->remaining = remaining;
+      priv->mbw_blocks++;
+
+      if (priv->mbw_blocks <= 8 || (priv->mbw_blocks & 0x3ff) == 0)
+        {
+          mcinfo("MBW block %" PRIu32 " left %zu INFO2 %04" PRIx32 "\n",
+                 priv->mbw_blocks, remaining,
+                 ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET));
+        }
+
+      return;
+    }
+#endif
+
   while (remaining > 0 &&
          (ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
           R_SDHI_SD_INFO2_BWE) != 0)
@@ -557,6 +617,7 @@ static void ra_sdio_transfer_end(struct ra_sdio_dev_s *priv)
        */
 
       ra_dmac_stop(RA_SDHI_DMA_CHANNEL);
+
       ra_sdio_putreg(priv, R_SDHI_SD_DMAEN_OFFSET, 0);
       priv->dma = false;
     }
@@ -565,6 +626,10 @@ static void ra_sdio_transfer_end(struct ra_sdio_dev_s *priv)
   priv->buffer    = NULL;
   priv->remaining = 0;
   priv->reading   = false;
+
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+  priv->mbw       = false;
+#endif
 
   ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
                     0, R_SDHI_SD_INFO2_MASK_BUFREQ);
@@ -649,6 +714,121 @@ static void ra_sdio_eventtimeout(wdparm_t arg)
     }
 }
 
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+/****************************************************************************
+ * Name: ra_sdio_mbw_abort
+ *
+ * Description:
+ *   End an open-ended MBW write sequence WITHOUT any bus command.  Both
+ *   hardware CMD12 flavors (SEC=1 auto-CMD12 and the STP bit) time out
+ *   on RA6M3 silicon; the only documented CMD12-free end of
+ *   a sequence is the software reset (SDRST initializes the sequence
+ *   state, HM Table 43.4; 43.2.4 issues no CMD12 on an error halt).
+ *   SDRST clears CLKEN, CTOP/TOP and the bus width, so SD_CLK_CTRL and
+ *   SD_OPTION are restored around the toggle.  Callable from ISR and
+ *   task context; no sleeping.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_mbw_abort(struct ra_sdio_dev_s *priv)
+{
+  uint32_t clk = ra_sdio_getreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET);
+  uint32_t opt = ra_sdio_getreg(priv, R_SDHI_SD_OPTION_OFFSET);
+
+  ra_sdio_putreg(priv, R_SDHI_SOFT_RST_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SOFT_RST_OFFSET, R_SDHI_SOFT_RST_SDRST);
+
+  ra_sdio_putreg(priv, R_SDHI_SD_CLK_CTRL_OFFSET, clk);
+  ra_sdio_putreg(priv, R_SDHI_SD_OPTION_OFFSET, opt);
+
+  /* Fresh flag state; every source closed (the next sendcmd re-masks
+   * for its own phase).
+   */
+
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_OFFSET, 0);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO1_MASK_OFFSET,
+                 R_SDHI_SD_INFO1_MASK_ALL);
+  ra_sdio_putreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
+                 R_SDHI_SD_INFO2_MASK_ALL);
+}
+
+/****************************************************************************
+ * Name: ra_sdio_mbw_complete
+ *
+ * Description:
+ *   Complete an MBW write from task context after the pump drained the
+ *   FIFO (the ISR posts the wait semaphore bare at the drain; this runs
+ *   from the eventwait loop).  Under SEC=0 no ACEND exists for the data
+ *   phase (HM 43.2.10 raises ACEND for a multi-block write only through
+ *   the auto/STP CMD12 or the counted last block, and SEC=0 disables the
+ *   count -- confirmed live: CBSY stayed 1 through 290us of idle DAT0).
+ *   Completion is therefore: wait for the card to release DAT0 after the
+ *   last block's CRC status (sustained SDD0MON high; the card may buffer
+ *   the whole request without ever asserting busy), then end the
+ *   sequence with the CMD12-free software reset, then wake the waiter.
+ *   The mmcsd watchdog bounds the whole window.
+ *
+ ****************************************************************************/
+
+static void ra_sdio_mbw_complete(struct ra_sdio_dev_s *priv)
+{
+  uint32_t total = 0;
+  uint32_t idle  = 0;
+
+  while (priv->wkupevent == 0 && total < RA_SDHI_MBW_GATE_BUDGET_US)
+    {
+      if ((ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET) &
+           R_SDHI_SD_INFO2_SDD0MON) == 0)
+        {
+          idle = 0;
+        }
+      else
+        {
+          idle += 10;
+          if (idle >= RA_SDHI_MBW_IDLE_US)
+            {
+              break;
+            }
+        }
+
+      up_udelay(10);
+      total += 10;
+    }
+
+  /* An ISR error abort ended the wait while we polled: it owns the wake
+   * (and ran its own teardown).
+   */
+
+  if (priv->wkupevent != 0)
+    {
+      return;
+    }
+
+  mcinfo("MBW done: idle %s after %" PRIu32 "us INFO2 %04" PRIx32
+         " ERR_STS1 %08" PRIx32 " ERR_STS2 %08" PRIx32 "\n",
+         idle >= RA_SDHI_MBW_IDLE_US ? "yes" : "TIMEOUT", total,
+         ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET),
+         ra_sdio_getreg(priv, R_SDHI_SD_ERR_STS1_OFFSET),
+         ra_sdio_getreg(priv, R_SDHI_SD_ERR_STS2_OFFSET));
+
+  ra_sdio_transfer_end(priv);
+
+  if (idle < RA_SDHI_MBW_IDLE_US)
+    {
+      /* Card never released DAT0 within the budget: loud abort. */
+
+      mcerr("ERROR: MBW busy-release gate timed out\n");
+      ra_sdio_mbw_abort(priv);
+      ra_sdio_endwait(priv, SDIOWAIT_ERROR | SDIOWAIT_TIMEOUT);
+      return;
+    }
+
+  ra_sdio_mbw_abort(priv);
+  ra_sdio_endwait(priv, SDIOWAIT_TRANSFERDONE);
+}
+#endif
+
 /****************************************************************************
  * Name: ra_sdio_interrupt
  *
@@ -715,6 +895,19 @@ static int ra_sdio_interrupt(int irq, void *context, void *arg)
         {
           ra_sdio_modifyreg(priv, R_SDHI_SD_INFO2_MASK_OFFSET,
                             0, R_SDHI_SD_INFO2_MASK_BUFREQ);
+
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+          /* MBW write drained: no ACEND exists under SEC=0, so wake the
+           * eventwait task bare (no event yet) to run the busy-release
+           * gate and the CMD12-free sequence teardown.
+           */
+
+          if (priv->mbw && !priv->reading && priv->wkupevent == 0 &&
+              priv->waitevents != 0)
+            {
+              nxsem_post(&priv->waitsem);
+            }
+#endif
         }
     }
   else
@@ -783,9 +976,45 @@ static int ra_sdio_interrupt(int irq, void *context, void *arg)
       mcerr("ERROR: SDHI%u INFO2 flags: %08" PRIx32 "\n",
             priv->channel, processed2 & R_SDHI_SD_INFO2_ERROR_MASK);
 
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+      if (priv->mbw)
+        {
+          /* Latch the write-sequence state before the abort
+           * (ERR_STS1/2 clear on the next SD_CMD write,
+           * HM 43.2.17/43.2.18).
+           */
+
+          mcerr("ERROR: SDPIO_MBW blocks %" PRIu32 " SECCNT %08" PRIx32
+                " INFO1 %08" PRIx32 " INFO2 %08" PRIx32
+                " ERR_STS1 %08" PRIx32 " ERR_STS2 %08" PRIx32 "\n",
+                priv->mbw_blocks,
+                ra_sdio_getreg(priv, R_SDHI_SD_SECCNT_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_INFO1_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_INFO2_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_ERR_STS1_OFFSET),
+                ra_sdio_getreg(priv, R_SDHI_SD_ERR_STS2_OFFSET));
+        }
+#endif
+
       if (priv->buffer != NULL)
         {
-          ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, R_SDHI_SD_STOP_STP);
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+          if (priv->mbw)
+            {
+              /* No hardware CMD12 on the MBW path (both hardware
+               * CMD12 flavors time out on RA6M3 silicon): end the
+               * sequence with the software reset instead.
+               */
+
+              ra_sdio_mbw_abort(priv);
+            }
+          else
+#endif
+            {
+              ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET,
+                             R_SDHI_SD_STOP_STP);
+            }
+
           ra_sdio_transfer_end(priv);
           wkupevent |= SDIOWAIT_TRANSFERDONE;
         }
@@ -911,6 +1140,10 @@ static void ra_sdio_reset(struct sdio_dev_s *dev)
   priv->dma = false;
 #endif
 
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+  priv->mbw = false;
+#endif
+
   wd_cancel(&priv->waitwdog);
 }
 
@@ -940,9 +1173,8 @@ static sdio_capset_t ra_sdio_capabilities(struct sdio_dev_s *dev)
  * Name: ra_sdio_status
  *
  * Description:
- *   Get SDIO status.  The socket has no card-detect switch (M0 recon
- *   open question 1), so the card is always reported present and never
- *   write protected.
+ *   Get SDIO status.  The socket has no card-detect switch, so the card
+ *   is always reported present and never write protected.
  *
  ****************************************************************************/
 
@@ -1361,11 +1593,31 @@ static int ra_sdio_sendsetup(struct sdio_dev_s *dev,
 
   if (nbytes > RA_SDHI_DMA_BLOCKSIZE)
     {
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+      /* MBW: open-ended write.  SEC=0 keeps the IP from issuing its
+       * terminating CMD12 -- both hardware CMD12 flavors time out on
+       * RA6M3 silicon, and SEC=1 IS the counted auto-CMD12 mode
+       * (HM 43.2.4).  SD_SECCNT is loaded but inert under SEC=0 (kept
+       * for the error latch); the data phase ends via the card's CMD23
+       * count, or the core's manual sendcmd CMD12 for non-CMD23 cards.
+       * The sequence end itself is the CMD12-free software reset in
+       * ra_sdio_mbw_complete.  The pump runs the HM 43.3.9.1e per-block
+       * protocol (see ra_sdio_transmit).
+       */
+
+      ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, 0);
+      ra_sdio_putreg(priv, R_SDHI_SD_SECCNT_OFFSET,
+                     nbytes / RA_SDHI_DMA_BLOCKSIZE);
+      ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET,
+                     RA_SDHI_DMA_BLOCKSIZE);
+      priv->mbw = true;
+#else
       ra_sdio_putreg(priv, R_SDHI_SD_STOP_OFFSET, R_SDHI_SD_STOP_SEC);
       ra_sdio_putreg(priv, R_SDHI_SD_SECCNT_OFFSET,
                      nbytes / RA_SDHI_DMA_BLOCKSIZE);
       ra_sdio_putreg(priv, R_SDHI_SD_SIZE_OFFSET,
                      RA_SDHI_DMA_BLOCKSIZE);
+#endif
     }
   else
     {
@@ -1857,6 +2109,19 @@ static sdio_eventset_t ra_sdio_eventwait(struct sdio_dev_s *dev)
 
   for (; ; )
     {
+#ifdef CONFIG_RA_SDHI_SDPIO_MBW
+      /* MBW write drained by the pump: the data phase has no ACEND under
+       * SEC=0, so the task side gates on the card's busy release and
+       * ends the sequence (ra_sdio_mbw_complete ends the wait itself).
+       */
+
+      if (priv->mbw && !priv->reading && priv->remaining == 0 &&
+          priv->buffer != NULL && priv->wkupevent == 0)
+        {
+          ra_sdio_mbw_complete(priv);
+        }
+#endif
+
       ret = nxsem_wait_uninterruptible(&priv->waitsem);
       if (ret < 0)
         {
