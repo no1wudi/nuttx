@@ -67,3 +67,67 @@ config RA_IIC1
 	default n
 	depends on RA_HAVE_IIC1
 	select I2C
+
+config RA_HAVE_ETHER
+	bool
+	default n
+
+# ETHER: the ETHERC+EDMAC register block is the same IP generation across
+# the RA families that have it (RA6M3, RA8M1), so the user-facing options
+# are shared like the IIC ones; family Kconfig files select RA_HAVE_ETHER.
+
+config RA_ETHER
+	bool "Ethernet MAC (ETHERC + EDMAC)"
+	default n
+	depends on RA_HAVE_ETHER && NET
+	select NETDEVICES
+	select MDIO_BUS
+	select NET_WRITE_BUFFERS
+	select ARCH_HAVE_NETDEV_STATISTICS
+	---help---
+		Enable the Renesas ETHERC + EDMAC Ethernet MAC driver (ra_eth.c):
+		descriptor-ring DMA in dedicated SRAM, software bit-bang MDIO
+		through the ETHERC PIR register and one pinned IELSR slot for the
+		single EDMACn_EINT status event.  Channels are enabled below;
+		the driver registers a netdev_lowerhalf device and drives the PHY
+		through the phylib stack (autonegotiation + link state, no
+		LINKSTA pin needed).
+
+config RA_ETHER0
+	bool "ETHERC/EDMAC channel 0"
+	default n
+	depends on RA_ETHER
+	select NET_PHYLIB
+	---help---
+		Enable ETHERC/EDMAC channel 0 as network device eth0.
+
+if RA_ETHER0
+
+config RA_ETHER_PHYADDR
+	int "PHY address"
+	default 0
+	---help---
+		The 5-bit address of the PHY on the MDIO bus.  Default: 0 (the
+		RTL8201F on HMI-Board is strapped to address 0 via LED0/LED1).
+
+config RA_ETHER_PHY_RESET
+	bool "Control the board PHY reset GPIO"
+	default n
+	---help---
+		Enable the MDIO reset op that controls the board PHY reset line
+		(BOARD_ETHER_PHY_RESET pinset in board.h): asserted at
+		phy_disconnect, pulsed once at initialize before the first MDIO
+		access and at phy_connect.  Leave off when the board does not
+		wire a controllable reset line (the GT911 rule: never pulse a
+		reset the configuration does not explicitly claim).
+
+config RA_ETHER_LOOPBACK
+	bool "Loopback bench helper (ra_eth_loopback)"
+	default n
+	---help---
+		Expose ra_eth_loopback() for the cable-free bench: RA_ETH_LPBK_PHY
+		sets the PHY BMCR loopback bit, RA_ETH_LPBK_MAC sets ECMR.ILB,
+		RA_ETH_LPBK_NONE clears both (BMCR first).  Bench-only; leave off
+		in production images.
+
+endif # RA_ETHER0
