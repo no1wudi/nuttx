@@ -47,6 +47,10 @@
 #  include "ra_sdio.h"
 #endif
 
+#ifdef CONFIG_RA_ETHER0
+#  include "ra_eth.h"
+#endif
+
 #include "rtt_hmi.h"
 
 /****************************************************************************
@@ -139,6 +143,19 @@ int rtt_hmi_bringup(void)
   else if (mmcsd_slotinitialize(0, sdio) != OK)
     {
       syslog(LOG_ERR, "sdio: mmcsd register failed\n");
+    }
+#endif
+
+#ifdef CONFIG_RA_ETHER0
+  /* ETHERC/EDMAC channel 0 (RTL8201F PHY): register the netdev as eth0.
+   * The link watch keeps the interface carrier-off until a partner is
+   * negotiated, so bring-up is cable-free safe.
+   */
+
+  ret = ra_eth_initialize(0);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "eth0: init failed: %d\n", ret);
     }
 #endif
 

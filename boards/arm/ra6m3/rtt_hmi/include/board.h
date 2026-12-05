@@ -71,13 +71,38 @@
 #define GPIO_SCI9_TX   (gpio_pinset_t){ 1,  9, (PFS_PSEL_SCI9 | R_PFS_PMR) } /* P109 */
 
 /* IIC0 compile-gate pin selection (no board device is wired to this bus;
- * the driver is exercised at build time only).  Unclaimed IIC0-capable
- * pins per the RA6M3 datasheet pin lists: SCL0_A = P400, SDA0_B = P407
- * (the group partners P401/P408 are RMII-wired on this board).
+ * the driver is exercised at build time only).  With ETHER active the
+ * SCL0_A pad P400 is the PHY reset GPIO and the other SCL0 alternates
+ * collide with the RMII pads (P401 = MDC, P408 = CRS_DV), so SCL0 moves
+ * to P204 (SCL0_B); SDA0 stays on P407 (SDA0_B), which no RMII pad
+ * shares.  Without ETHER the original P400/P407 selection applies.
  */
 
-#define GPIO_IIC0_SCL  GPIO_SCL0_1  /* P400 */
+#ifdef CONFIG_RA_ETHER
+#  define GPIO_IIC0_SCL  GPIO_SCL0_3  /* P204 */
+#else
+#  define GPIO_IIC0_SCL  GPIO_SCL0_1  /* P400 */
+#endif
 #define GPIO_IIC0_SDA  GPIO_SDA0_2  /* P407 */
+
+/* RTL8201F PHY (schematic 9.ETH.kicad_sch): the RMII pads P401/P402/
+ * P408-P415 (family pinmap GPIO_ETHER_*), the 25 MHz crystal Y3 feeding
+ * the PHY PLL whose TXC output drives REF50CK0 = P412, and the reset net
+ * ENET_RESET = P400 -> RTL8201F RESET_N (pin 20), plain GPIO output.
+ * P400 is NOT a peripheral pin (datasheet: P400 = SCL0_A / IRQ0 /
+ * ET0_WOL).  The reset line is only driven when CONFIG_RA_ETHER_PHY_RESET
+ * is set (GT911 lesson: default bare).
+
+ */
+
+#define GPIO_ETH_PHY_RESET  (gpio_pinset_t){ 4, 0, (R_PFS_PDR) }  /* P400, ENET_RESET */
+
+/* Board MAC address (the proven hmi-board-lvgl reference value,
+ * hal_data.c g_ether0_mac_address).  Locally duplicated on purpose:
+ * bench boards ship the vendor demo address.
+ */
+
+#define BOARD_ETHER_MAC_ADDR  { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 }
 
 /* GLCDC display pin selection (RGB565, 480x272 panel; family pinmap
  * hardware/ra6m3_pinmap.h).  Control signals are board-selected here;
@@ -121,8 +146,9 @@
 /* Line-detect interrupt IELSR slot (one NVIC vector per IELSR slot on
  * RA).  Board slot map: SCI9 RXI/TEI/ERI/TXI 0-3, SCI3 SPI 4-7, IIC0
  * 8-11 (allocated, runtime-unrouted), GT911 CTP INT 12, GLCDC line
- * detect 13 (this block), free: 14, 16+, RW007 INT 15 (hardcoded in
- * ra_rw007_bus.c).
+ * detect 13 (this block), SDHI1_ACCS 14, RW007 INT 15 (hardcoded in
+ * ra_rw007_bus.c), DMAC0_INT 16, EDMAC0_EINT 17 (when RA_ETHER is on);
+ * free: 18+.
  */
 
 #define BOARD_GLCDC_LINE_DETECT_IELSR 13
