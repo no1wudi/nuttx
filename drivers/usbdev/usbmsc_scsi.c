@@ -178,6 +178,12 @@ static int usbmsc_cmdstatusstate(FAR struct usbmsc_dev_s *priv);
 
 static FAR const char *g_productrevision = "0101";
 
+/* VPD page 0x80 (unit serial number) serial string.  MSC hosts probe this
+ * page on every enumeration; page length must equal the string length.
+ */
+
+static FAR const char g_mscserialno[] = "RTTHMI00000001";
+
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
@@ -707,6 +713,29 @@ static inline int usbmsc_cmdinquiry(FAR struct usbmsc_dev_s *priv,
                                SCSIRESP_INQUIRYPD_UNKNOWN;
         }
 #ifndef CONFIG_USBMSC_NOT_STALL_BULKEP
+      else if ((inquiry->flags & SCSICMD_INQUIRYFLAGS_EVPD) != 0 &&
+               inquiry->pagecode == 0x80)
+        {
+          /* VPD page 0x80, unit serial number: MSC hosts probe this page
+           * on every enumeration.  SPC VPD format: byte 0 qualifier/type,
+           * byte 1 page code, bytes 2-3 page length, then the serial.
+           */
+
+          FAR uint8_t *vpd    = (FAR uint8_t *)buf;
+          size_t       serlen = strlen(g_mscserialno);
+
+          memset(vpd, 0, 4 + serlen);
+          if (!priv->lun)
+            {
+              vpd[0] = SCSIRESP_INQUIRYPQ_NOTCAPABLE |
+                       SCSIRESP_INQUIRYPD_UNKNOWN;
+            }
+
+          vpd[1]          = inquiry->pagecode;
+          vpd[3]          = serlen;
+          memcpy(&vpd[4], g_mscserialno, serlen);
+          priv->nreqbytes = 4 + serlen;
+        }
       else if ((inquiry->flags != 0) || (inquiry->pagecode != 0))
         {
           usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_INQUIRYFLAGS), 0);
@@ -776,10 +805,12 @@ static inline int usbmsc_cmdmodeselect6(FAR struct usbmsc_dev_s *priv)
   usbmsc_setupcmd(priv, SCSICMD_MODESELECT6_SIZEOF,
                   USBMSC_FLAGS_DIRHOST2DEVICE);
 
-  /* Not supported */
+  /* Accept like a real stick: ignore the page contents, but drain the
+   * bulk-OUT data stage (see usbmsc_cmdfinishstate).
+   */
 
-  priv->lun->sd = SCSI_KCQIR_INVALIDCOMMAND;
-  return -EINVAL;
+  priv->datadrain = 1;
+  return OK;
 }
 
 /****************************************************************************
@@ -1375,10 +1406,12 @@ static inline int usbmsc_cmdmodeselect10(FAR struct usbmsc_dev_s *priv)
   usbmsc_setupcmd(priv, SCSICMD_MODESELECT10_SIZEOF,
                   USBMSC_FLAGS_DIRHOST2DEVICE);
 
-  /* Not supported */
+  /* Accept like a real stick: ignore the page contents, but drain the
+   * bulk-OUT data stage (see usbmsc_cmdfinishstate).
+   */
 
-  priv->lun->sd = SCSI_KCQIR_INVALIDCOMMAND;
-  return -EINVAL;
+  priv->datadrain = 1;
+  return OK;
 }
 
 /****************************************************************************
@@ -1964,6 +1997,7 @@ static int usbmsc_cmdparsestate(FAR struct usbmsc_dev_s *priv)
 
   priv->phaseerror   = 0;
   priv->shortpacket  = 0;
+  priv->datadrain    = 0;
 
   /* No data is buffered */
 
@@ -2760,24 +2794,40 @@ static int usbmsc_cmdfinishstate(FAR struct usbmsc_dev_s *priv)
             if (priv->residue > 0 && !terminated)
               {
 #ifndef CONFIG_USBMSC_NOT_STALL_BULKEP
-                usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_CMDFINISHRESIDUE),
-                         (uint16_t)priv->residue);
+                if (priv->nreqbytes == 0)
+                  {
+                    /* Nothing was ever sent on the data stage
+                     * (unsupported-page probes answer with no data).
+                     * Stalling bulk-IN here would drop the CSW (-EBUSY
+                     * on a halted pipe) and force the host into BOT
+                     * reset recovery for every probe command.  Send the
+                     * CSW carrying the residue and the CHECK CONDITION
+                     * instead; the 13-byte short packet ends the host's
+                     * data phase (BOT 6.6).
+                     */
+                  }
+                else
+                  {
+                    usbtrace(TRACE_CLSERROR(
+                      USBMSC_TRACEERR_CMDFINISHRESIDUE),
+                      (uint16_t)priv->residue);
 
 #ifdef USBMSC_STALL_RACEWAR
-                /* (See description of the workaround at the top of the
-                 * file).  First, wait for the transfer to complete, then
-                 * stall the endpoint
-                 */
+                    /* (See description of the workaround at the top of the
+                     * file).  First, wait for the transfer to complete, then
+                     * stall the endpoint
+                     */
 
-                nxsched_usleep (100000);
-                EP_STALL(priv->epbulkin);
+                    nxsched_usleep (100000);
+                    EP_STALL(priv->epbulkin);
 
-                /* now wait for stall to go away .... */
+                    /* now wait for stall to go away .... */
 
-                nxsched_usleep (100000);
+                    nxsched_usleep (100000);
 #else
-                EP_STALL(priv->epbulkin);
+                    EP_STALL(priv->epbulkin);
 #endif
+                  }
 #else
                 priv->residue = 0;
 #endif
@@ -2790,12 +2840,78 @@ static int usbmsc_cmdfinishstate(FAR struct usbmsc_dev_s *priv)
       case USBMSC_FLAGS_DIRHOST2DEVICE:
         if (priv->residue > 0)
           {
+            /* Accepted MODE SELECT: the page contents are ignored, but the
+             * host's data-out packets must be received before the CSW.
+             * Re-arm every arrived request and account its bytes; if the
+             * data stage is not complete yet, stay in CMDFINISH and wait
+             * for the next bulk-OUT completion.  Bytes the host never sent
+             * are reported as CSW residue (BOT 6.6.2).
+             */
+
+            if (priv->datadrain)
+              {
+                FAR struct usbdev_req_s *req;
+                uint32_t got;
+                bool terminated;
+
+                got        = 0;
+                terminated = false;
+
+                while ((privreq = (FAR struct usbmsc_req_s *)
+                        sq_remfirst(&priv->rdreqlist)) != NULL)
+                  {
+                    req           = privreq->req;
+                    got          += req->xfrd;
+                    if (req->xfrd < priv->epbulkout->maxpacket)
+                      {
+                        terminated = true;
+                      }
+
+                    /* Return the request to the bulk-OUT endpoint for
+                     * re-filling
+                     */
+
+                    req->len      = priv->epbulkout->maxpacket;
+                    req->priv     = privreq;
+                    req->callback = usbmsc_rdcomplete;
+
+                    ret           = EP_SUBMIT(priv->epbulkout, req);
+                    if (ret != OK)
+                      {
+                        usbtrace(TRACE_CLSERROR(
+                          USBMSC_TRACEERR_CMDWRITERDSUBMIT),
+                          (uint16_t)-ret);
+                      }
+                  }
+
+                if (got >= priv->residue)
+                  {
+                    priv->residue = 0;
+                  }
+                else if (terminated)
+                  {
+                    priv->residue -= got;
+                  }
+                else
+                  {
+                    /* Data stage still in flight; wait for the next
+                     * bulk-OUT completion.
+                     */
+
+                    return -EAGAIN;
+                  }
+              }
+
             /* Did the host stop sending unexpectedly early? */
 
-            if (priv->shortpacket)
+            else if (priv->shortpacket)
               {
                 usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_CMDFINISHSHORTPKT),
                          (uint16_t)priv->residue);
+
+                flags = spin_lock_irqsave(&priv->spinlock);
+                priv->theventset |= USBMSC_EVENT_ABORTBULKOUT;
+                spin_unlock_irqrestore(&priv->spinlock, flags);
               }
 
             /* Unprocessed incoming data: STALL and cancel requests. */
@@ -2805,11 +2921,11 @@ static int usbmsc_cmdfinishstate(FAR struct usbmsc_dev_s *priv)
                 usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_CMDFINSHSUBMIT),
                          (uint16_t)priv->residue);
                 EP_STALL(priv->epbulkout);
-              }
 
-            flags = spin_lock_irqsave(&priv->spinlock);
-            priv->theventset |= USBMSC_EVENT_ABORTBULKOUT;
-            spin_unlock_irqrestore(&priv->spinlock, flags);
+                flags = spin_lock_irqsave(&priv->spinlock);
+                priv->theventset |= USBMSC_EVENT_ABORTBULKOUT;
+                spin_unlock_irqrestore(&priv->spinlock, flags);
+              }
           }
         break;
 
@@ -2917,6 +3033,7 @@ static int usbmsc_cmdstatusstate(FAR struct usbmsc_dev_s *priv)
   req->flags     = USBDEV_REQFLAGS_NULLPKT;
 
   ret            = EP_SUBMIT(priv->epbulkin, req);
+
   if (ret < 0)
     {
       usbtrace(TRACE_CLSERROR(USBMSC_TRACEERR_SNDSTATUSSUBMIT),
