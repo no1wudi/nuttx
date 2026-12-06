@@ -38,4 +38,9 @@ ifeq ($(CONFIG_PWM),y)
 CSRCS += ra6m3_pwm.c
 endif
 
+ifeq ($(CONFIG_BOARDCTL_USBDEVCTRL),y)
+# USB device glue: composite (conn) + standalone MSC (msconn) init path
+CSRCS += rtt_hmi_usbdev.c
+endif
+
 include $(TOPDIR)/boards/Board.mk

@@ -30,6 +30,11 @@ if(CONFIG_PWM)
   list(APPEND SRCS ra6m3_pwm.c)
 endif()
 
+if(CONFIG_BOARDCTL_USBDEVCTRL)
+  # USB device glue: composite (conn) + standalone MSC (msconn) init path
+  list(APPEND SRCS rtt_hmi_usbdev.c)
+endif()
+
 target_sources(board PRIVATE ${SRCS})
 
 # Board sources include arch headers directly ("ra_gpio.h", "ra_sci_spi.h",

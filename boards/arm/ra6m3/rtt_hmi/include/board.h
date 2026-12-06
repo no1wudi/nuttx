@@ -65,6 +65,18 @@
 #define RA_PCKD_DIV      (1 <<  0) /* SCKDIVCR.PCKD: /2 -> PCLKD 120 MHz */
 #define RA_PCKD_FREQUENCY  120000000
 
+/* USBFS UCLK: 48 MHz from the 240 MHz PLL, SCKDIVCR2.UCK.  The field is
+ * the raw division code (/5 = 4, FSP bsp_clocks.h:187-196 BSP_CLOCKS_USB_
+ * CLOCK_DIV_5), not the /2^n code of the SCKDIVCR fields above; it is
+ * programmed by the clock config only when CONFIG_RA_USBDEV is set and
+ * the SYSCFG.SCKE gate that lets it into the module lives in the USB
+ * driver (reference BSP sets the same /5, hmi-board-lvgl
+ * bsp_clock_cfg.h:20).
+ */
+
+#define RA_UCK_DIV       (4 <<  4) /* SCKDIVCR2.UCK: /5 -> UCLK 48 MHz */
+#define RA_UCLK_FREQUENCY  48000000
+
 /* Alternate function pin selections */
 
 #define GPIO_SCI9_RX   (gpio_pinset_t){ 1, 10, (PFS_PSEL_SCI9 | R_PFS_PMR) } /* P110 */
@@ -147,8 +159,8 @@
  * RA).  Board slot map: SCI9 RXI/TEI/ERI/TXI 0-3, SCI3 SPI 4-7, IIC0
  * 8-11 (allocated, runtime-unrouted), GT911 CTP INT 12, GLCDC line
  * detect 13 (this block), SDHI1_ACCS 14, RW007 INT 15 (hardcoded in
- * ra_rw007_bus.c), DMAC0_INT 16, EDMAC0_EINT 17 (when RA_ETHER is on);
- * free: 18+.
+ * ra_rw007_bus.c), DMAC0_INT 16, EDMAC0_EINT 17 (when RA_ETHER is on),
+ * USBFS_INT 18 + USBFS_RESUME 19 (when RA_USBDEV is on); free: 20+.
  */
 
 #define BOARD_GLCDC_LINE_DETECT_IELSR 13
