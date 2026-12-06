@@ -54,6 +54,7 @@
 /* R_SYSTEM register addresses (offsets from R_SYSTEM_BASE). */
 
 #define R_SYSTEM_SCKDIVCR_OFFSET      0x0020 /* System Clock Division Control Register (32-bits) */
+#define R_SYSTEM_SCKDIVCR2_OFFSET     0x0024 /* System Clock Division Control Register 2 (16-bits) */
 #define R_SYSTEM_SCKSCR_OFFSET        0x0026 /* System Clock Source Control Register (8-bits) */
 #define R_SYSTEM_PLLCCR_OFFSET        0x0028 /* PLL Clock Control Register (16-bits) */
 #define R_SYSTEM_PLLCR_OFFSET         0x002a /* PLL Control Register (8-bits) */
@@ -64,6 +65,7 @@
 #define R_SYSTEM_MOMCR_OFFSET         0x0413 /* Main Clock Oscillator Mode Oscillation Control Register (8-bits) */
 
 #  define R_SYSTEM_SCKDIVCR           (R_SYSTEM_BASE + R_SYSTEM_SCKDIVCR_OFFSET)
+#  define R_SYSTEM_SCKDIVCR2          (R_SYSTEM_BASE + R_SYSTEM_SCKDIVCR2_OFFSET)
 #  define R_SYSTEM_SCKSCR             (R_SYSTEM_BASE + R_SYSTEM_SCKSCR_OFFSET)
 #  define R_SYSTEM_PLLCCR             (R_SYSTEM_BASE + R_SYSTEM_PLLCCR_OFFSET)
 #  define R_SYSTEM_PLLCR              (R_SYSTEM_BASE + R_SYSTEM_PLLCR_OFFSET)
@@ -100,6 +102,10 @@
 #define R_SYSTEM_SCKDIVCR_PCKB_MASK   (0x07 << 8)  /* Bits 10-8: PCLKB Select */
 #define R_SYSTEM_SCKDIVCR_PCKC_MASK   (0x07 << 4)  /* Bits 6-4: PCLKC Select */
 #define R_SYSTEM_SCKDIVCR_PCKD_MASK   (0x07 << 0)  /* Bits 2-0: PCLKD Select */
+
+/* System Clock Division Control Register 2 */
+
+#define R_SYSTEM_SCKDIVCR2_UCK_MASK   (0x07 << 4)  /* Bits 6-4: UCLK Select */
 
 /* Main Clock Oscillator Mode Oscillation Control Register */
 
@@ -305,6 +311,20 @@ void ra_clockconfig(void)
               (RA_FCK_DIV | RA_ICK_DIV | RA_PCKA_DIV | RA_PCKB_DIV |
                RA_PCKC_DIV | RA_PCKD_DIV));
   getreg32(R_SYSTEM_SCKDIVCR);
+
+#ifdef CONFIG_RA_USBDEV
+  /* UCLK for the USBFS module: SCKDIVCR2.UCK is the raw division code
+   * 1..16 (unlike the /2^n SCKDIVCR fields; FSP bsp_clocks.h:187-196,
+   * /5 = 4).  RA6M3 has no USBCKDIVCR/USBCKCR stage (BSP_FEATURE_USB_
+   * HAS_USBCKDIVCR = 0), SCKDIVCR2 is the only programming point.
+   * The SYSCFG.SCKE gate that lets UCLK into the module lives in the
+   * USB driver itself.
+   */
+
+  modifyreg16(R_SYSTEM_SCKDIVCR2, R_SYSTEM_SCKDIVCR2_UCK_MASK,
+              RA_UCK_DIV);
+  getreg16(R_SYSTEM_SCKDIVCR2);
+#endif
 
   modifyreg8(R_SYSTEM_SCKSCR, R_SYSTEM_SCKSCR_CKSEL_MASK, RA_CKSEL);
   getreg8(R_SYSTEM_SCKSCR);

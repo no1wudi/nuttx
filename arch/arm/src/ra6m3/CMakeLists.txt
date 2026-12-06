@@ -68,6 +68,13 @@ if(CONFIG_RA_DTC)
   list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_dtc.c)
 endif()
 
+if(CONFIG_RA_USBDEV)
+  # The USBFS device controller driver lives in the common layer; ra6m3 consumes
+  # it by path (see common/renesas/ra).  CONFIG_RA_USBDEV comes from this
+  # family's Kconfig (device mode only; selects USBDEV).
+  list(APPEND SRCS ${NUTTX_DIR}/arch/arm/src/common/renesas/ra/ra_usbdev.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 add_subdirectory(${NUTTX_DIR}/arch/arm/src/common/renesas/ra ra_common)

@@ -124,6 +124,10 @@
  #define  EVENT_SCI9_ERI          (0x1AD)  /* Receive error */
  #define  EVENT_SCI9_AM           (0x1AE)  /* Address match event */
  #define  EVENT_EDMAC0_EINT       (0x163)  /* EDMAC0 interrupt (EESR+ECSR status; bsp_elc.h:292) */
+ #define  EVENT_USBFS_FIFO_0      (0x05F)  /* USBFS FIFO 0 DMA/DTC transfer request (bsp_elc.h:101) */
+ #define  EVENT_USBFS_FIFO_1      (0x060)  /* USBFS FIFO 1 DMA/DTC transfer request (bsp_elc.h:102) */
+ #define  EVENT_USBFS_INT         (0x061)  /* USBFS interrupt (bsp_elc.h:103) */
+ #define  EVENT_USBFS_RESUME      (0x062)  /* USBFS resume interrupt (bsp_elc.h:104) */
  #define  EVENT_SDHIMMC0_ACCS     (0x1C7)  /* SDHI0 card access */
  #define  EVENT_SDHIMMC0_DMA_REQ  (0x1CA)  /* SDHI0 DMA transfer request */
  #define  EVENT_SDHIMMC1_ACCS     (0x1CB)  /* SDHI1 card access */

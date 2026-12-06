@@ -79,6 +79,42 @@ config RA_GLCDC
 		Panel geometry, pixel-clock divider, TCON pin selection and the
 		line-detect IELSR slot come from the board header (BOARD_GLCDC_*).
 
+config RA_USBDEV
+	bool "USB full-speed device controller (USBFS)"
+	default n
+	select USBDEV
+	---help---
+		Enable the Renesas USBFS device controller driver (ra_usbdev.c):
+		CPU FIFO transfers (no DMA), one pinned IELSR slot for the single
+		INTSTS0 interrupt plus an optional slot for the resume event,
+		dynamic pipe allocation (pipes 1-5 bulk, 6-9 interrupt) in
+		epconfigure and software D+ pull-up control (SYSCFG.DPRPU) for
+		the attach dance.  The 48 MHz UCLK setup moves into the clock
+		config when this option is on.  Device mode only (SYSCFG.DCFM =
+		0); the module is FS-only on this part.
+
+config RA_USBDEV_RESUME_IRQ
+	bool "Attach the USBFS resume interrupt"
+	default y
+	depends on RA_USBDEV
+	---help---
+		Attach the separate USBFS_RESUME event (0x062) to its own pinned
+		IELSR slot and set INTENB0.RSME, so remote wakeup / resume from
+		suspend surfaces immediately.  Off leaves resume handling to the
+		DVST state transitions and saves one IELSR slot.
+
+config RA_USBDEV_VBUSSENSE
+	bool "USB VBUS sensing (VBUS on P407, 30K/15K divider)"
+	default n
+	depends on RA_USBDEV
+	---help---
+		Enable the VBUS sense path (INTENB0.VBSE + the VBINT handler): on
+		VBUS removal the driver drops the D+ pull-up and disconnects from
+		the class driver.  Off by default: the board's sense divider
+		feeds the pin through a 30K/15K chain and the input threshold is
+		unverified, and the pull-up attach dance
+		runs from the class pullup op either way (bus-powered device).
+
 config RA_HAVE_GPT5
 	bool
 	default n

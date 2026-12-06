@@ -154,6 +154,26 @@
 #define EDMAC0_EINT  (RA_IRQ_FIRST + 17)  /* ETHERC0/EDMAC0 status */
 #endif
 
+/* USBFS device controller: the main INTSTS0 interrupt (0x061,
+ * ra6m3_icu.h) carries every device factor (VBINT/RESM/DVST/CTRT + the
+ * BRDY/NRDY/BEMP per-pipe summaries), and the separate RESUME event
+ * (0x062) is an optional wake line: FSP attaches both (usbd_cfg_t irq /
+ * irq_r, r_usb_device_api.h:110-125).  The IELSR slots are pinned, not
+ * __COUNTER__-allocated (see the SDHI1_ACCS note).  Full slot map on
+ * rtt_hmi: 0-3 SCI9, 4-7 SCI3, 8-11 IIC0 (soft-allocated); board-fixed
+ * 12 touch CTP, 13 GLCDC line detect, 14 SDHI1_ACCS, 15 RW007 INT,
+ * 16 DMAC0_INT, 17 EDMAC0_EINT; first free slot 18 goes to USBFS_INT,
+ * 19 to USBFS_RESUME.  Free after USBFS: 20-31.  The FIFO DMA/DTC
+ * request events (0x05F/0x060) need no slot: they ride ICU.DELSRn.
+ */
+
+#if defined(CONFIG_RA_USBDEV)
+#define USBFS_INT    (RA_IRQ_FIRST + 18)  /* USBFS INTSTS0 interrupt */
+#if defined(CONFIG_RA_USBDEV_RESUME_IRQ)
+#define USBFS_RESUME (RA_IRQ_FIRST + 19)  /* USBFS resume interrupt */
+#endif
+#endif
+
 /****************************************************************************
  * Public Types
  ****************************************************************************/

@@ -82,6 +82,14 @@ ifeq ($(CONFIG_RA_DTC),y)
 CHIP_CSRCS += ra_dtc.c
 endif
 
+# The USBFS device controller driver lives in the common layer; the bare
+# name is resolved through the common VPATH entry above.  CONFIG_RA_USBDEV
+# comes from this family's Kconfig (device mode only; selects USBDEV).
+
+ifeq ($(CONFIG_RA_USBDEV),y)
+CHIP_CSRCS += ra_usbdev.c
+endif
+
 # Required RA files
 
 CHIP_CSRCS += ra_start.c

@@ -83,6 +83,14 @@
 
 #define R_MSTP_MSTPCRB_MSTPB15          (1 << 15) /* 8000: ETHERC0 and EDMAC0 Module Stop */
 
+/* USBFS module stop: MSTPCRB bit = 11 - channel (FSP
+ * bsp_module_stop.h:245-247, BSP_MSTP_BIT_FSP_IP_USBFS = 1<<(11-channel);
+ * RA6M3 has one channel).  USBHS would be bit 12 (:248-250) but is a
+ * different IP, not wired on this board.
+ */
+
+#define R_MSTP_MSTPCRB_USBFS            (1 << 11) /* 0800: USBFS Module Stop */
+
 #define R_MSTP_MSTPCRC_ELC             (1 << 14) /* 4000: Event Link Controller Module Stop */
 
 /* GLCDC module stop bit: MSTPCRC bit = 4 - channel (GLCDC channel 0 = bit
