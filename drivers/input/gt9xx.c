@@ -97,7 +97,7 @@ struct gt9xx_dev_s
   bool int_pending; /* True if a Touch Interrupt is pending processing */
   uint16_t x;       /* X Coordinate of Last Touch Point */
   uint16_t y;       /* Y Coordinate of Last Touch Point */
-  uint8_t flags;    /* Touch Up or Touch Down for Last Touch Point */
+  uint8_t flags;    /* Flags of Last Reported Touch Point */
 
   /* Poll Waiters for device */
 
@@ -404,9 +404,14 @@ static int gt9xx_read_touch_data(FAR struct gt9xx_dev_s *dev,
   status_code = status[0] & 0x80;
   touched_points = status[0] & 0x0f;
 
-  /* If Touch Panel Status is OK and Touched Points is 1 or more */
+  /* Nothing to report if the buffer holds no fresh data */
 
-  if (status_code != 0 && touched_points >= 1)
+  if (status_code == 0)
+    {
+      return OK;
+    }
+
+  if (touched_points >= 1)
     {
       /* Read the First Touch Point (6 bytes) */
 
@@ -422,15 +427,39 @@ static int gt9xx_read_touch_data(FAR struct gt9xx_dev_s *dev,
       x = touch[0] + (touch[1] << 8);
       y = touch[2] + (touch[3] << 8);
 
-      /* Return the Touch Coordinates as Touch Down */
+      /* The GT9XX point data carries no event type: a buffer update with
+       * points is either a new contact or a coordinate update of the
+       * contact already reported.
+       */
 
-      flags = TOUCH_DOWN | TOUCH_ID_VALID | TOUCH_POS_VALID;
+      if ((dev->flags & (TOUCH_DOWN | TOUCH_MOVE)) != 0)
+        {
+          flags = TOUCH_MOVE | TOUCH_ID_VALID | TOUCH_POS_VALID;
+          iinfo("touch move x=%d, y=%d\n", x, y);
+        }
+      else
+        {
+          flags = TOUCH_DOWN | TOUCH_ID_VALID | TOUCH_POS_VALID;
+          iinfo("touch down x=%d, y=%d\n", x, y);
+        }
+
       sample->npoints = 1;
       sample->point[0].id = 0;
       sample->point[0].x = x;
       sample->point[0].y = y;
       sample->point[0].flags = flags;
-      iinfo("touch down x=%d, y=%d\n", x, y);
+    }
+  else
+    {
+      /* Fresh buffer with zero points: the reported contact was lost */
+
+      flags = TOUCH_UP | TOUCH_ID_VALID | TOUCH_POS_VALID;
+      sample->npoints = 1;
+      sample->point[0].id = 0;
+      sample->point[0].x = dev->x;
+      sample->point[0].y = dev->y;
+      sample->point[0].flags = flags;
+      iinfo("touch up x=%d, y=%d\n", dev->x, dev->y);
     }
 
   /* Set the Touch Panel Status to 0 */
@@ -496,89 +525,60 @@ static ssize_t gt9xx_read(FAR struct file *filep, FAR char *buffer,
       return ret;
     }
 
-  ret = -EINVAL;
+  /* Read the Touch Point over I2C */
 
-  /* If waiting for Touch Up, return the Last Touch Point as Touch Up */
+  ret = gt9xx_read_touch_data(priv, &sample);
 
-  if (priv->flags & TOUCH_DOWN)
+  /* Skip a move that stayed at the last reported position.  Only Touch
+   * Move samples are skipped: Touch Down and Touch Up always pass, else
+   * a tap repeated at the same position or the release would be lost.
+   */
+
+  if (sample.npoints >= 1 &&
+      (sample.point[0].flags & TOUCH_MOVE) != 0 &&
+      priv->x == sample.point[0].x &&
+      priv->y == sample.point[0].y)
     {
-      /* Begin Critical Section */
-
-      flags = enter_critical_section();
-
-      /* Mark the Last Touch Point as Touch Up */
-
-      priv->flags = TOUCH_UP | TOUCH_ID_VALID | TOUCH_POS_VALID;
-
-      /* End Critical Section */
-
-      leave_critical_section(flags);
-
-      /* Return the Last Touch Point, changed to Touch Up */
-
       memset(&sample, 0, sizeof(sample));
-      sample.npoints = 1;
-      sample.point[0].id = 0;
-      sample.point[0].x = priv->x;
-      sample.point[0].y = priv->y;
-      sample.point[0].flags = priv->flags;
-      memcpy(buffer, &sample, sizeof(sample));
-      ret = OK;
-      iinfo("touch up x=%d, y=%d\n", priv->x, priv->y);
+      sample.npoints = 0;
+      iinfo("skip duplicate x=%d, y=%d\n", priv->x, priv->y);
+    }
+
+  /* Return the Touch Point, if there is one.  With no contact and a
+   * non-blocking read there is nothing to hand over: a sample carrying
+   * zero points would look like valid data to callers that judge the
+   * read by its return value.
+   */
+
+  if (sample.npoints == 0 && (filep->f_oflags & O_NONBLOCK) != 0)
+    {
+      ret = -EAGAIN;
     }
   else
     {
-      /* Otherwise read the Touch Point over I2C */
-
-      ret = gt9xx_read_touch_data(priv, &sample);
-
-      /* Skip duplicates */
-
-      if (sample.npoints >= 1 &&
-          priv->x == sample.point[0].x &&
-          priv->y == sample.point[0].y)
-        {
-          memset(&sample, 0, sizeof(sample));
-          sample.npoints = 0;
-          iinfo("skip duplicate x=%d, y=%d\n", priv->x, priv->y);
-        }
-
-      /* Return the Touch Point, if there is one.  With no contact and a
-       * non-blocking read there is nothing to hand over: a sample carrying
-       * zero points would look like valid data to callers that judge the
-       * read by its return value.
-       */
-
-      if (sample.npoints == 0 && (filep->f_oflags & O_NONBLOCK) != 0)
-        {
-          ret = -EAGAIN;
-        }
-      else
-        {
-          memcpy(buffer, &sample, sizeof(sample));
-        }
-
-      /* Begin Critical Section */
-
-      flags = enter_critical_section();
-
-      /* Clear the Interrupt Pending Flag */
-
-      priv->int_pending = false;
-
-      /* Remember the Last Touch Point */
-
-      if (sample.npoints >= 1)
-        {
-          priv->x = sample.point[0].x;
-          priv->y = sample.point[0].y;
-          priv->flags = sample.point[0].flags;
-        }
-
-      /* End Critical Section */
-
-      leave_critical_section(flags);
+      memcpy(buffer, &sample, sizeof(sample));
     }
+
+  /* Begin Critical Section */
+
+  flags = enter_critical_section();
+
+  /* Clear the Interrupt Pending Flag */
+
+  priv->int_pending = false;
+
+  /* Remember the Last Touch Point */
+
+  if (sample.npoints >= 1)
+    {
+      priv->x = sample.point[0].x;
+      priv->y = sample.point[0].y;
+      priv->flags = sample.point[0].flags;
+    }
+
+  /* End Critical Section */
+
+  leave_critical_section(flags);
 
   /* End Mutex: Unlock to allow next read */
 
