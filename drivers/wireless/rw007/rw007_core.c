@@ -135,6 +135,13 @@ static void rw007_int_event(FAR struct rw007_dev_s *dev)
 
   dev->bus->ops->int_disable(dev->bus);
 
+  /* Fresh event: the continuation gap restarts from the response floor
+   * (aligned 32-bit store, written only between pump runs - INT is
+   * disabled while the pump runs).
+   */
+
+  dev->cont_ms = RW007_CONT_MIN_MS;
+
   /* Delayed queueing: HPWORK outranks the apps (224 vs 100), and the
    * module pulses INT continuously through long busy phases (auto
    * connect scanning) - an immediate queue per edge would starve nsh.
@@ -396,11 +403,11 @@ static void rw007_rx_dispatch(FAR struct rw007_dev_s *dev, int len)
  * Description:
  *   HPWORK pump, design 4.2 state machine: drain queued TX packets one
  *   per exchange, route every S2M data phase, and keep exchanging while
- *   the slave still holds data (rxtxbuf slave_tx_buf, RTT :493-499) or
- *   INT is low (Q-2 fallback: level-keep), bounded per run - remaining
- *   work re-queues the pump instead of hogging HPWORK.  INT stays
- *   disabled for the whole run (edge events during an exchange are
- *   covered by the level/CONTINUE checks, design 4.3).
+ *   there is real work (queued TX or the slave advertising data in
+ *   rxtxbuf, RTT :493-499), bounded per run.  INT stays disabled for the
+ *   whole run: an edge latching mid-run is lost at re-enable, so the run
+ *   end re-checks the level and self-continues once with a backoff gap
+ *   while nothing progresses (Q-2; keeps hpwork(224) off the apps).
  *
  ****************************************************************************/
 
@@ -412,7 +419,6 @@ static void rw007_pump(FAR void *arg)
   bool progress = false;
   bool more = false;
   bool fail = false;
-  int idle = 0;
   int len;
   int i;
 
@@ -520,13 +526,11 @@ static void rw007_pump(FAR void *arg)
 
           rw007_tx_free(dev, buf);
           rw007_netdev_txdone(dev);
-          idle = 0;
           progress = true;
         }
 
       if (len > 0)
         {
-          idle = 0;
           progress = true;
         }
 
@@ -553,7 +557,6 @@ static void rw007_pump(FAR void *arg)
 
               if (len > 0)
                 {
-                  idle = 0;
                   progress = true;
                 }
 
@@ -561,22 +564,13 @@ static void rw007_pump(FAR void *arg)
             }
         }
 
-      /* The module holds INT low while it is busy (R4-1 finding), so a
-       * level-low read alone cannot drive the CONTINUE loop: without a
-       * progress cap a long busy phase (e.g. module auto-connect
-       * activity) livelocks the pump on HPWORK.  Keep exchanging while
-       * tx work or slave data remains (design 4.2 CONTINUE, RTT :493-
-       * 499), but stop after a run of empty exchanges and let the INT
-       * edges re-schedule (Q-2 open question; R4-5 hardening target).
+      /* Keep exchanging while tx work or slave data remains (design 4.2
+       * CONTINUE, RTT :493-499).  A low INT alone does NOT extend the
+       * run: the run end re-checks the level and self-continues with a
+       * backoff gap instead (see below).
        */
 
-      idle++;
       more = rw007_tx_pending(dev) || (dev->rxtxbuf >> 4) != 0;
-      if (!more && idle < RW007_PUMP_IDLE_LIMIT)
-        {
-          more = dev->bus->ops->int_level(dev->bus) == 0;
-        }
-
       if (!more)
         {
           break;
@@ -605,28 +599,31 @@ static void rw007_pump(FAR void *arg)
       return;
     }
 
-  if (i >= RW007_PUMP_MAX_XFER && progress)
-    {
-      /* Budget exhausted with real progress: re-queue the remainder
-       * after a short gap (design 4.2: the pump re-queues itself while
-       * state != IDLE).  The gap matters: HPWORK outranks the apps, so
-       * an immediate re-queue during a long module-busy phase (auto
-       * connect scanning pulses INT constantly) would starve every
-       * lower-priority thread, nsh included.
-       */
+  /* INT is re-enabled first (above), then this delayed re-check covers
+   * an edge that latched mid-run, a lost event or a module-busy phase
+   * (Q-2).  The gap backs off while nothing progresses so a busy phase
+   * cannot hold hpwork(224) near-continuously (that starved every
+   * prio-100 task after the join; R1/R2 findings).  Fresh INT edges
+   * reset the gap.
+   */
 
-      work_queue(HPWORK, &dev->work, rw007_pump, dev, MSEC2TICK(20));
-    }
-  else if (i >= RW007_PUMP_MAX_XFER && rw007_tx_pending(dev) &&
-           !dev->quiesce)
+  if (!dev->quiesce && dev->bus->ops->int_level(dev->bus) == 0)
     {
-      /* Budget exhausted on held/failed frames with no progress: keep
-       * the pump alive at the watchdog poll cadence so the frames age
-       * and the TX watchdog can fire (design 4.7 frame timeout).
-       */
+      if (progress)
+        {
+          dev->cont_ms = RW007_CONT_MIN_MS;
+        }
+      else
+        {
+          dev->cont_ms *= 2;
+          if (dev->cont_ms > RW007_CONT_MAX_MS)
+            {
+              dev->cont_ms = RW007_CONT_MAX_MS;
+            }
+        }
 
       work_queue(HPWORK, &dev->work, rw007_pump, dev,
-                 MSEC2TICK(RW007_WATCHDOG_POLL_MS));
+                 MSEC2TICK(dev->cont_ms));
     }
 }
 
@@ -1142,6 +1139,7 @@ int rw007_register(FAR struct rw007_bus_s *bus)
 
   dev->bus = bus;
   dev->seq = 1;
+  dev->cont_ms = RW007_CONT_MIN_MS;
   spin_lock_init(&dev->tx_lock);
   spin_lock_init(&dev->rx_lock);
   spin_lock_init(&dev->scan_lock);

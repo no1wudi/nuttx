@@ -85,11 +85,16 @@
 
 #define RW007_PUMP_MAX_XFER        8
 
-/* Consecutive empty-exchange budget before the pump yields (Q-2: INT
- * level can stay low through long module-busy phases)
+/* Self-continuation recheck gap when a pump run exits with INT still
+ * low (an edge latching mid-run is lost at re-enable, Q-2).  The first
+ * recheck keeps the response floor; while nothing progresses the gap
+ * doubles up to the cap, so a module-busy phase cannot hold hpwork(224)
+ * near-continuously and starve every lower-priority task.  Fresh INT
+ * edges reset the gap (rw007_int_event).
  */
 
-#define RW007_PUMP_IDLE_LIMIT      4
+#define RW007_CONT_MIN_MS          20
+#define RW007_CONT_MAX_MS          500
 
 /* TX watchdog (design 4.7, PM scope ruling: detect + go down only, no
  * module reset): a staging buffer queued longer than this means the pump
@@ -352,6 +357,8 @@ struct rw007_dev_s
   volatile bool pending;             /* INT event pending (ISR/pump) */
   volatile bool ready;               /* Boot done: INT events may schedule */
   volatile bool quiesce;             /* ifdown: pump stays off, INT irq off */
+  uint32_t cont_ms;                  /* Next self-continuation recheck gap
+                                      * (irq/worker; aligned 32-bit store) */
   bool bifup;                        /* Interface is up */
   volatile bool assoc;               /* Module CONNECT event seen */
   uint16_t seq;                      /* Wire sequence number */
